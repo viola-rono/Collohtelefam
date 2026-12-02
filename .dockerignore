@@ -1,0 +1,13 @@
+.git
+.gradle
+.kotlin
+.env
+.env.*
+!.env.example
+**/build
+**/.gradle
+**/.idea
+app
+ios
+public
+metadata.json
