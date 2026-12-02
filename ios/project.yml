@@ -1,0 +1,56 @@
+name: Telefam
+options:
+  bundleIdPrefix: com.telefam.tele
+  deploymentTarget:
+    iOS: "16.0"
+    watchOS: "9.0"
+  usesTabs: false
+  indentWidth: 4
+  tabWidth: 4
+packages:
+  TelefamCore:
+    path: .
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+settings:
+  base:
+    CLANG_CXX_LANGUAGE_STANDARD: c++20
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Telefam:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: TelefamApp
+      - path: TelefamShared/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.telefam.tele.app
+        INFOPLIST_FILE: TelefamApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: TelefamApp/Telefam.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - package: TelefamCore
+        product: TelefamShared
+      - target: TelefamWatch
+        embed: true
+  TelefamWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "9.0"
+    sources:
+      - path: TelefamWatchApp
+      - path: TelefamShared/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.telefam.tele.app.watchkitapp
+        INFOPLIST_FILE: TelefamWatchApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: TelefamWatchApp/TelefamWatch.entitlements
+        TARGETED_DEVICE_FAMILY: "4"
+    dependencies:
+      - package: TelefamCore
+        product: TelefamShared

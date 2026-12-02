@@ -1,0 +1,97 @@
+#include <jni.h>
+#include <string>
+#include <vector>
+
+#include "telefam_crypto.hpp"
+
+namespace {
+
+std::string jstring_to_std(JNIEnv* env, jstring jstr) {
+  if (!jstr) return "";
+  const char* chars = env->GetStringUTFChars(jstr, nullptr);
+  if (!chars) return "";
+  std::string result(chars);
+  env->ReleaseStringUTFChars(jstr, chars);
+  return result;
+}
+
+std::vector<uint8_t> jbytearray_to_vec(JNIEnv* env, jbyteArray arr) {
+  if (!arr) return {};
+  jsize len = env->GetArrayLength(arr);
+  std::vector<uint8_t> out(static_cast<size_t>(len));
+  env->GetByteArrayRegion(arr, 0, len, reinterpret_cast<jbyte*>(out.data()));
+  return out;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeNormalizeE164(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring dial_code,
+    jstring national_number) {
+  auto result = telefam::core::normalize_e164(
+      jstring_to_std(env, dial_code),
+      jstring_to_std(env, national_number));
+  return env->NewStringUTF(result.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeComputeDeviceFingerprint(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring canonical_signals,
+    jstring app_salt) {
+  auto fp = telefam::core::compute_device_fingerprint_hex(
+      jstring_to_std(env, canonical_signals),
+      jstring_to_std(env, app_salt));
+  return env->NewStringUTF(fp.c_str());
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeCooldownSecondsForAttempt(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint attempt_count) {
+  return static_cast<jlong>(telefam::core::cooldown_seconds_for_attempt(attempt_count));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeEncryptEnvelope(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray psk_bytes,
+    jbyteArray nonce_bytes,
+    jstring aad,
+    jstring plaintext) {
+  auto psk = jbytearray_to_vec(env, psk_bytes);
+  auto nonce = jbytearray_to_vec(env, nonce_bytes);
+  auto env_out = telefam::core::encrypt_envelope(
+      psk,
+      nonce,
+      jstring_to_std(env, aad),
+      jstring_to_std(env, plaintext));
+  std::string packed = env_out.nonce_b64 + "|" + env_out.ciphertext_b64 + "|" + env_out.tag_b64;
+  return env->NewStringUTF(packed.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeDecryptEnvelope(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray psk_bytes,
+    jstring nonce_b64,
+    jstring aad,
+    jstring ciphertext_b64,
+    jstring tag_b64) {
+  auto psk = jbytearray_to_vec(env, psk_bytes);
+  auto pt = telefam::core::decrypt_envelope(
+      psk,
+      jstring_to_std(env, nonce_b64),
+      jstring_to_std(env, aad),
+      jstring_to_std(env, ciphertext_b64),
+      jstring_to_std(env, tag_b64));
+  if (!pt.has_value()) return nullptr;
+  return env->NewStringUTF(pt->c_str());
+}

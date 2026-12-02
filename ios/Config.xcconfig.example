@@ -1,0 +1,3 @@
+// Copy this file to Config.xcconfig and populate with your backend URL and 64-char hex transport PSK.
+TELEFAM_API_BASE_URL = https://your-telefam-backend.example.com
+TELEFAM_TRANSPORT_PSK_HEX = YOUR_TELEFAM_TRANSPORT_PSK_HEX

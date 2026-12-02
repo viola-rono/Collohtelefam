@@ -1,0 +1,4 @@
+module TelefamCoreCpp {
+    header "telefam_c_bridge.h"
+    export *
+}

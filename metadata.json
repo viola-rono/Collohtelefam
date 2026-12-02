@@ -1,0 +1,6 @@
+{
+  "name": "Telefam",
+  "description": "Telefam authentication app with phone OTP escalating cooldowns, searchable country selector, Google Sign-In, C++ security core, and Ktor backend.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

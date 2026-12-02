@@ -1,0 +1,1245 @@
+package com.telefam.tele.app.ui.auth
+
+import android.app.Activity
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.telefam.tele.app.R
+import com.telefam.tele.app.core.TelefamCountryDetector
+import com.telefam.tele.app.core.TelefamCountrySignalSource
+import com.telefam.tele.app.core.TelefamFingerprintProvider
+import com.telefam.tele.app.core.TelefamNativeCore
+import com.telefam.tele.app.data.TelefamApiFailure
+import com.telefam.tele.app.data.TelefamAuthApi
+import com.telefam.tele.app.data.TelefamAuthSessionResponseDto
+import com.telefam.tele.app.data.TelefamBlockUserResponseDto
+import com.telefam.tele.app.data.TelefamClientProfileSanitizer
+import com.telefam.tele.app.data.TelefamContactSummaryDto
+import com.telefam.tele.app.data.TelefamCooldownStore
+import com.telefam.tele.app.data.TelefamCountries
+import com.telefam.tele.app.data.TelefamCountry
+import com.telefam.tele.app.data.TelefamEncryptedApiClient
+import com.telefam.tele.app.data.TelefamEncryptedSessionStore
+import com.telefam.tele.app.data.TelefamErrorMapper
+import com.telefam.tele.app.data.TelefamFollowActionResponseDto
+import com.telefam.tele.app.data.TelefamGoogleCredentialResult
+import com.telefam.tele.app.data.TelefamGoogleSignInHelper
+import com.telefam.tele.app.data.TelefamPrivacySettingsDto
+import com.telefam.tele.app.data.TelefamProcessedUploadImage
+import com.telefam.tele.app.data.TelefamProfileRepository
+import com.telefam.tele.app.data.TelefamProfileStoreApi
+import com.telefam.tele.app.data.TelefamAppearanceSettingsDto
+import com.telefam.tele.app.data.TelefamResult
+import com.telefam.tele.app.data.TelefamSessionStorage
+import com.telefam.tele.app.data.TelefamThemeMode
+import com.telefam.tele.app.data.TelefamUserProfileDto
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class TelefamAuthStep {
+    PHONE_ENTRY,
+    OTP_ENTRY,
+    AUTHENTICATED
+}
+
+enum class TelefamHomeTab {
+    CHATS,
+    CONTACTS,
+    POST,
+    FEEDS,
+    PROFILE
+}
+
+enum class TelefamContactsTab(val wireValue: String) {
+    ALL("ALL"),
+    SUGGESTIONS("SUGGESTIONS"),
+    FOLLOWERS("FOLLOWERS"),
+    FOLLOWING("FOLLOWING")
+}
+
+enum class TelefamConnectionsListType(val wireValue: String) {
+    FOLLOWERS("FOLLOWERS"),
+    FOLLOWING("FOLLOWING"),
+    SUBSCRIBERS("SUBSCRIBERS")
+}
+
+enum class TelefamHomeOverlay {
+    NONE,
+    PRIVACY_SETTINGS,
+    THEMES_AND_BUBBLES
+}
+
+data class TelefamAuthUiState(
+    val isInitializing: Boolean = true,
+    val step: TelefamAuthStep = TelefamAuthStep.PHONE_ENTRY,
+    val themeMode: TelefamThemeMode = TelefamThemeMode.SYSTEM,
+    val activeHomeTab: TelefamHomeTab = TelefamHomeTab.CHATS,
+    val selectedCountry: TelefamCountry = TelefamCountries.all.first(),
+    val suggestedCountry: TelefamCountry? = null,
+    val detectedSignals: Set<TelefamCountrySignalSource> = emptySet(),
+    val phoneInput: String = "",
+    val formattedDisplayPhone: String = "",
+    val activePhoneE164: String = "",
+    val otpCode: String = "",
+    val challengeId: String = "",
+    val sendAttemptCount: Int = 0,
+    val cooldownRemainingSeconds: Long = 0L,
+    val currentTierSeconds: Long = 60L,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val session: TelefamAuthSessionResponseDto? = null,
+    val profile: TelefamUserProfileDto? = null,
+    val pendingSyncCount: Int = 0,
+    val isProfileRefreshing: Boolean = false,
+    val isProfileSaving: Boolean = false,
+    val profileMessage: String? = null,
+    val avatarBytes: ByteArray? = null,
+    val backgroundBytesByKey: Map<String, ByteArray> = emptyMap(),
+    val contactsTab: TelefamContactsTab = TelefamContactsTab.ALL,
+    val contactsSearchQuery: String = "",
+    val contactsItems: List<TelefamContactSummaryDto> = emptyList(),
+    val isContactsInitialLoading: Boolean = false,
+    val isContactsRefreshing: Boolean = false,
+    val isContactsLoadingMore: Boolean = false,
+    val hasMoreContacts: Boolean = false,
+    val contactsNextCursor: String? = null,
+    val selectedUserProfile: TelefamContactSummaryDto? = null,
+    val isUserProfileRefreshing: Boolean = false,
+    val connectionsSheetType: TelefamConnectionsListType? = null,
+    val connectionsTargetUserId: String? = null,
+    val connectionsItems: List<TelefamContactSummaryDto> = emptyList(),
+    val isConnectionsLoading: Boolean = false,
+    val isConnectionsLoadingMore: Boolean = false,
+    val hasMoreConnections: Boolean = false,
+    val connectionsNextCursor: String? = null,
+    val contactMediaBytesById: Map<String, ByteArray> = emptyMap(),
+    val activeHomeOverlay: TelefamHomeOverlay = TelefamHomeOverlay.NONE,
+    val privacySettings: TelefamPrivacySettingsDto = TelefamPrivacySettingsDto(),
+    val appearanceSettings: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto()
+)
+
+class TelefamAuthViewModel(
+    application: Application,
+    private val authApi: TelefamAuthApi,
+    private val fingerprintProvider: TelefamFingerprintProvider,
+    private val cooldownStore: TelefamCooldownStore,
+    private val googleSignInHelper: TelefamGoogleSignInHelper,
+    private val sessionStorage: TelefamSessionStorage,
+    private val profileStore: TelefamProfileStoreApi,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) : AndroidViewModel(application) {
+
+    @Suppress("unused")
+    constructor(application: Application) : this(
+        application = application,
+        authApi = TelefamEncryptedApiClient(application),
+        fingerprintProvider = TelefamFingerprintProvider(application),
+        cooldownStore = TelefamCooldownStore(application),
+        googleSignInHelper = TelefamGoogleSignInHelper(),
+        sessionStorage = TelefamEncryptedSessionStore(application),
+        profileStore = TelefamProfileRepository(application)
+    )
+
+    private val _uiState: MutableStateFlow<TelefamAuthUiState> = run {
+        val detected = TelefamCountryDetector.detect(application)
+        MutableStateFlow(
+            TelefamAuthUiState(
+                selectedCountry = detected.country,
+                suggestedCountry = detected.country,
+                detectedSignals = detected.matchedSignals
+            )
+        )
+    }
+    val uiState: StateFlow<TelefamAuthUiState> = _uiState.asStateFlow()
+
+    private var tickerJob: Job? = null
+    private var profileObserverJob: Job? = null
+    private var settingsObserverJob: Job? = null
+    private var contactsSearchJob: Job? = null
+    private var contactsLoadJob: Job? = null
+    private var lastResolvedAvatarKey: String? = null
+
+    init {
+        restoreEncryptedSessionOnLaunch()
+    }
+
+    private fun restoreEncryptedSessionOnLaunch() {
+        viewModelScope.launch {
+            val savedTheme = sessionStorage.loadThemeMode()
+            val cachedSession = sessionStorage.loadSession()
+            val now = clockMs()
+
+            if (cachedSession != null &&
+                (cachedSession.refreshExpiresAtEpochMs == 0L || now < cachedSession.refreshExpiresAtEpochMs)
+            ) {
+                profileStore.seedInitialProfile(cachedSession)
+                observeActiveUserProfile(cachedSession.userId)
+                // Immediately enter authenticated home using encrypted offline cache
+                _uiState.update {
+                    it.copy(
+                        isInitializing = false,
+                        themeMode = savedTheme,
+                        step = TelefamAuthStep.AUTHENTICATED,
+                        session = cachedSession
+                    )
+                }
+                // Silently rotate refresh token if access token is expired or within 2 minutes of expiry
+                if (cachedSession.refreshToken.isNotBlank() &&
+                    now + 120_000L >= cachedSession.expiresAtEpochMs
+                ) {
+                    refreshSessionSilently(cachedSession)
+                }
+                // Sync any queued offline edits if network is available
+                profileStore.syncPendingOperations()
+                profileStore.refreshSettings(cachedSession.userId)
+            } else {
+                if (cachedSession != null) {
+                    sessionStorage.clearSession()
+                }
+                _uiState.update {
+                    it.copy(
+                        isInitializing = false,
+                        themeMode = savedTheme
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeActiveUserProfile(userId: String) {
+        profileObserverJob?.cancel()
+        settingsObserverJob?.cancel()
+        lastResolvedAvatarKey = null
+        profileObserverJob = viewModelScope.launch {
+            profileStore.observeProfile(userId).collect { cached ->
+                val p = cached.profile
+                _uiState.update { state ->
+                    state.copy(
+                        profile = p,
+                        pendingSyncCount = cached.pendingSyncCount,
+                        avatarBytes = if (p?.avatarMediaId == null) null else state.avatarBytes,
+                        backgroundBytesByKey = if (p == null) {
+                            emptyMap()
+                        } else {
+                            state.backgroundBytesByKey.filterKeys { it in p.backgroundMediaIds }
+                        }
+                    )
+                }
+                if (p != null) {
+                    resolveProfileMedia(p)
+                }
+            }
+        }
+        settingsObserverJob = viewModelScope.launch {
+            profileStore.observeSettingsBundle(userId).collect { bundle ->
+                _uiState.update { state ->
+                    state.copy(
+                        privacySettings = bundle.privacy,
+                        appearanceSettings = bundle.appearance
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveProfileMedia(profile: TelefamUserProfileDto) {
+        val avId = profile.avatarMediaId
+        if (avId != null && (avId != lastResolvedAvatarKey || _uiState.value.avatarBytes == null)) {
+            val bytes = profileStore.loadDecryptedMediaBytes(avId)
+            if (bytes != null) {
+                lastResolvedAvatarKey = avId
+                _uiState.update { state ->
+                    if (state.profile?.avatarMediaId == avId) {
+                        state.copy(avatarBytes = bytes)
+                    } else {
+                        state
+                    }
+                }
+            }
+        } else if (avId == null) {
+            lastResolvedAvatarKey = null
+        }
+
+        val currentMap = _uiState.value.backgroundBytesByKey.toMutableMap()
+        var changed = false
+        for (bgId in profile.backgroundMediaIds) {
+            if (!currentMap.containsKey(bgId)) {
+                val bytes = profileStore.loadDecryptedMediaBytes(bgId)
+                if (bytes != null) {
+                    currentMap[bgId] = bytes
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            _uiState.update { state ->
+                val validIds = state.profile?.backgroundMediaIds?.toSet().orEmpty()
+                state.copy(backgroundBytesByKey = currentMap.filterKeys { it in validIds })
+            }
+        }
+    }
+
+    fun refreshSessionIfNeeded() {
+        val currentSession = _uiState.value.session ?: return
+        if (currentSession.refreshToken.isBlank()) return
+        val now = clockMs()
+        if (now + 120_000L < currentSession.expiresAtEpochMs) return
+
+        viewModelScope.launch {
+            refreshSessionSilently(currentSession)
+        }
+    }
+
+    fun syncPendingOnResume() {
+        val userId = _uiState.value.session?.userId ?: return
+        viewModelScope.launch {
+            profileStore.syncPendingOperations()
+            profileStore.refreshSettings(userId)
+            if (_uiState.value.profile == null) {
+                profileStore.pullToRefreshProfile(userId)
+            }
+            if (_uiState.value.activeHomeTab == TelefamHomeTab.CONTACTS) {
+                loadContactsDirectory(reset = true, isPullToRefresh = false)
+            }
+            _uiState.value.selectedUserProfile?.let { target ->
+                val res = profileStore.fetchUserProfile(userId, target.userId)
+                if (res is TelefamResult.Success) {
+                    applyUpdatedContact(res.data)
+                    prefetchMediaIds(listOfNotNull(res.data.avatarMediaId) + res.data.backgroundMediaIds)
+                }
+            }
+        }
+    }
+
+    fun openHomeOverlay(overlay: TelefamHomeOverlay) {
+        _uiState.update { it.copy(activeHomeOverlay = overlay) }
+        val userId = _uiState.value.session?.userId ?: return
+        viewModelScope.launch {
+            profileStore.refreshSettings(userId)
+        }
+    }
+
+    fun closeHomeOverlay() {
+        _uiState.update { it.copy(activeHomeOverlay = TelefamHomeOverlay.NONE) }
+    }
+
+    fun updatePrivacySettings(next: TelefamPrivacySettingsDto) {
+        val userId = _uiState.value.session?.userId ?: return
+        val sanitized = TelefamClientProfileSanitizer.sanitizePrivacySettings(next)
+        _uiState.update { it.copy(privacySettings = sanitized) }
+        viewModelScope.launch {
+            profileStore.updatePrivacyOfflineFirst(userId, sanitized)
+        }
+    }
+
+    fun selectWallpaperTheme(themeId: String) {
+        val userId = _uiState.value.session?.userId ?: return
+        val cleanTheme = TelefamClientProfileSanitizer.sanitizeThemeId(themeId)
+        val currentBubble = _uiState.value.appearanceSettings.bubbleColorId
+        _uiState.update {
+            it.copy(
+                appearanceSettings = it.appearanceSettings.copy(themeId = cleanTheme)
+            )
+        }
+        viewModelScope.launch {
+            profileStore.updateAppearanceOfflineFirst(userId, cleanTheme, currentBubble)
+        }
+    }
+
+    fun selectBubbleColor(bubbleColorId: String) {
+        val userId = _uiState.value.session?.userId ?: return
+        val cleanBubble = TelefamClientProfileSanitizer.sanitizeBubbleColorId(bubbleColorId)
+        val currentTheme = _uiState.value.appearanceSettings.themeId
+        _uiState.update {
+            it.copy(
+                appearanceSettings = it.appearanceSettings.copy(bubbleColorId = cleanBubble)
+            )
+        }
+        viewModelScope.launch {
+            profileStore.updateAppearanceOfflineFirst(userId, currentTheme, cleanBubble)
+        }
+    }
+
+    fun pullToRefreshProfile() {
+        val userId = _uiState.value.session?.userId ?: return
+        if (_uiState.value.isProfileRefreshing) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProfileRefreshing = true, profileMessage = null) }
+            when (val res = profileStore.pullToRefreshProfile(userId)) {
+                is TelefamResult.Success -> {
+                    _uiState.update { it.copy(isProfileRefreshing = false) }
+                }
+
+                is TelefamResult.Failure -> {
+                    val msg = when (res.error) {
+                        is TelefamApiFailure.NoInternet -> TelefamErrorMapper.noInternetMessage(app)
+                        else -> TelefamErrorMapper.genericErrorMessage(app)
+                    }
+                    _uiState.update { it.copy(isProfileRefreshing = false, profileMessage = msg) }
+                }
+            }
+        }
+    }
+
+    fun clearProfileMessage() {
+        _uiState.update { it.copy(profileMessage = null) }
+    }
+
+    fun saveProfileEdits(
+        displayName: String,
+        username: String,
+        bio: String,
+        gender: String,
+        countryIso: String?,
+        backgroundMediaIds: List<String>? = null,
+        removeAvatar: Boolean = false
+    ) {
+        val userId = _uiState.value.session?.userId ?: return
+        val app = getApplication<Application>()
+        val cleanUsername = TelefamClientProfileSanitizer.sanitizeUsernameDraft(username)
+        if (!TelefamClientProfileSanitizer.isValidUsername(cleanUsername)) {
+            _uiState.update {
+                it.copy(profileMessage = app.getString(R.string.telefam_error_invalid_username))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProfileSaving = true, profileMessage = null) }
+            profileStore.updateProfileOfflineFirst(
+                userId = userId,
+                displayName = displayName,
+                username = cleanUsername,
+                bio = bio,
+                gender = gender,
+                countryIso = countryIso,
+                backgroundMediaIds = backgroundMediaIds,
+                removeAvatar = removeAvatar
+            )
+            _uiState.update { it.copy(isProfileSaving = false) }
+        }
+    }
+
+    fun stageCroppedAvatar(processed: TelefamProcessedUploadImage) {
+        val userId = _uiState.value.session?.userId ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isProfileSaving = true,
+                    avatarBytes = processed.jpegBytes,
+                    profileMessage = null
+                )
+            }
+            profileStore.stageMediaOfflineFirst(
+                userId = userId,
+                mediaType = "AVATAR",
+                slotIndex = 0,
+                processed = processed
+            )
+            _uiState.update { it.copy(isProfileSaving = false) }
+        }
+    }
+
+    fun stageCroppedBackground(slotIndex: Int, processed: TelefamProcessedUploadImage) {
+        val userId = _uiState.value.session?.userId ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProfileSaving = true, profileMessage = null) }
+            profileStore.stageMediaOfflineFirst(
+                userId = userId,
+                mediaType = "BACKGROUND",
+                slotIndex = slotIndex,
+                processed = processed
+            )
+            _uiState.update { it.copy(isProfileSaving = false) }
+        }
+    }
+
+    fun removeBackgroundAt(index: Int) {
+        val userId = _uiState.value.session?.userId ?: return
+        val current = _uiState.value.profile ?: return
+        if (index !in current.backgroundMediaIds.indices) return
+        val nextIds = current.backgroundMediaIds.toMutableList().apply { removeAt(index) }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProfileSaving = true, profileMessage = null) }
+            profileStore.updateProfileOfflineFirst(
+                userId = userId,
+                displayName = current.displayName,
+                username = current.username,
+                bio = current.bio,
+                gender = current.gender,
+                countryIso = current.countryIso,
+                backgroundMediaIds = nextIds,
+                removeAvatar = false
+            )
+            _uiState.update { it.copy(isProfileSaving = false) }
+        }
+    }
+
+    private suspend fun refreshSessionSilently(currentSession: TelefamAuthSessionResponseDto) {
+        if (currentSession.refreshToken.isBlank()) return
+        val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+        when (val result = authApi.refreshSession(currentSession.refreshToken, fpHash)) {
+            is TelefamResult.Success -> {
+                sessionStorage.saveSession(result.data)
+                _uiState.update { it.copy(session = result.data) }
+            }
+
+            is TelefamResult.Failure -> {
+                when (result.error) {
+                    is TelefamApiFailure.Unauthorized -> {
+                        profileObserverJob?.cancel()
+                        profileStore.clearProfileCache(currentSession.userId)
+                        sessionStorage.clearSession()
+                        val detected = TelefamCountryDetector.detect(getApplication())
+                        _uiState.update { state ->
+                            TelefamAuthUiState(
+                                isInitializing = false,
+                                themeMode = state.themeMode,
+                                selectedCountry = detected.country,
+                                suggestedCountry = detected.country,
+                                detectedSignals = detected.matchedSignals
+                            )
+                        }
+                    }
+
+                    is TelefamApiFailure.NoInternet,
+                    is TelefamApiFailure.GenericError,
+                    is TelefamApiFailure.CooldownActive -> {
+                        // Offline or transient failure: preserve encrypted offline session
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleThemeMode(currentlyDark: Boolean) {
+        val next = if (currentlyDark) TelefamThemeMode.LIGHT else TelefamThemeMode.DARK
+        _uiState.update { it.copy(themeMode = next) }
+        viewModelScope.launch {
+            sessionStorage.saveThemeMode(next)
+        }
+    }
+
+    fun selectHomeTab(tab: TelefamHomeTab) {
+        _uiState.update { it.copy(activeHomeTab = tab) }
+        if (tab == TelefamHomeTab.CONTACTS && _uiState.value.contactsItems.isEmpty()) {
+            loadContactsDirectory(reset = true, isPullToRefresh = false)
+        }
+    }
+
+    fun selectContactsTab(tab: TelefamContactsTab) {
+        if (_uiState.value.contactsTab == tab && _uiState.value.contactsItems.isNotEmpty()) return
+        _uiState.update {
+            it.copy(
+                contactsTab = tab,
+                contactsItems = emptyList(),
+                contactsNextCursor = null,
+                hasMoreContacts = false
+            )
+        }
+        loadContactsDirectory(reset = true, isPullToRefresh = false)
+    }
+
+    fun updateContactsSearchQuery(query: String) {
+        _uiState.update { it.copy(contactsSearchQuery = query) }
+        contactsSearchJob?.cancel()
+        contactsSearchJob = viewModelScope.launch {
+            delay(280L)
+            loadContactsDirectory(reset = true, isPullToRefresh = false)
+        }
+    }
+
+    fun refreshContacts() {
+        loadContactsDirectory(reset = true, isPullToRefresh = true)
+    }
+
+    fun loadMoreContacts() {
+        val state = _uiState.value
+        if (state.isContactsInitialLoading || state.isContactsLoadingMore || !state.hasMoreContacts) return
+        loadContactsDirectory(reset = false, isPullToRefresh = false)
+    }
+
+    private fun loadContactsDirectory(reset: Boolean, isPullToRefresh: Boolean) {
+        val viewerId = _uiState.value.session?.userId ?: return
+        val tab = _uiState.value.contactsTab
+        val query = _uiState.value.contactsSearchQuery
+        val cursor = if (reset) null else _uiState.value.contactsNextCursor
+
+        contactsLoadJob?.cancel()
+        contactsLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isContactsInitialLoading = reset && !isPullToRefresh && it.contactsItems.isEmpty(),
+                    isContactsRefreshing = isPullToRefresh,
+                    isContactsLoadingMore = !reset
+                )
+            }
+            if (isPullToRefresh) {
+                profileStore.syncPendingOperations()
+            }
+            when (
+                val res = profileStore.fetchContactsDirectory(
+                    viewerUserId = viewerId,
+                    tab = tab.wireValue,
+                    targetUserId = null,
+                    query = query,
+                    cursor = cursor,
+                    limit = 20
+                )
+            ) {
+                is TelefamResult.Success -> {
+                    val merged = if (reset) {
+                        res.data.items
+                    } else {
+                        (_uiState.value.contactsItems + res.data.items).distinctBy { it.userId }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            contactsItems = merged,
+                            contactsNextCursor = res.data.nextCursor,
+                            hasMoreContacts = res.data.hasMore,
+                            isContactsInitialLoading = false,
+                            isContactsRefreshing = false,
+                            isContactsLoadingMore = false
+                        )
+                    }
+                    prefetchMediaIds(merged.mapNotNull { it.avatarMediaId })
+                }
+
+                is TelefamResult.Failure -> {
+                    val app = getApplication<Application>()
+                    val msg = when (res.error) {
+                        is TelefamApiFailure.NoInternet -> TelefamErrorMapper.noInternetMessage(app)
+                        else -> TelefamErrorMapper.genericErrorMessage(app)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isContactsInitialLoading = false,
+                            isContactsRefreshing = false,
+                            isContactsLoadingMore = false,
+                            profileMessage = if (isPullToRefresh) msg else it.profileMessage
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUserProfile(contact: TelefamContactSummaryDto) {
+        val viewerId = _uiState.value.session?.userId ?: return
+        _uiState.update {
+            it.copy(
+                selectedUserProfile = contact,
+                connectionsSheetType = null,
+                isUserProfileRefreshing = false
+            )
+        }
+        viewModelScope.launch {
+            prefetchMediaIds(listOfNotNull(contact.avatarMediaId) + contact.backgroundMediaIds)
+            when (val res = profileStore.fetchUserProfile(viewerId, contact.userId)) {
+                is TelefamResult.Success -> {
+                    applyUpdatedContact(res.data)
+                    prefetchMediaIds(listOfNotNull(res.data.avatarMediaId) + res.data.backgroundMediaIds)
+                }
+                is TelefamResult.Failure -> Unit
+            }
+        }
+    }
+
+    fun closeUserProfile() {
+        _uiState.update {
+            it.copy(
+                selectedUserProfile = null,
+                connectionsSheetType = null,
+                connectionsItems = emptyList()
+            )
+        }
+    }
+
+    fun refreshSelectedUserProfile() {
+        val viewerId = _uiState.value.session?.userId ?: return
+        val targetId = _uiState.value.selectedUserProfile?.userId ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserProfileRefreshing = true) }
+            profileStore.syncPendingOperations()
+            when (val res = profileStore.fetchUserProfile(viewerId, targetId)) {
+                is TelefamResult.Success -> {
+                    applyUpdatedContact(res.data)
+                    prefetchMediaIds(listOfNotNull(res.data.avatarMediaId) + res.data.backgroundMediaIds)
+                    _uiState.update { it.copy(isUserProfileRefreshing = false) }
+                }
+                is TelefamResult.Failure -> {
+                    val msg = when (res.error) {
+                        is TelefamApiFailure.NoInternet -> TelefamErrorMapper.noInternetMessage(app)
+                        else -> TelefamErrorMapper.genericErrorMessage(app)
+                    }
+                    _uiState.update { it.copy(isUserProfileRefreshing = false, profileMessage = msg) }
+                }
+            }
+        }
+    }
+
+    fun toggleFollowUser(targetUserId: String, follow: Boolean) {
+        val viewerId = _uiState.value.session?.userId ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            when (val res = profileStore.toggleFollowOfflineFirst(viewerId, targetUserId, follow)) {
+                is TelefamResult.Success -> {
+                    applyFollowActionResult(res.data)
+                }
+                is TelefamResult.Failure -> {
+                    val msg = when (res.error) {
+                        is TelefamApiFailure.NoInternet -> TelefamErrorMapper.noInternetMessage(app)
+                        else -> TelefamErrorMapper.genericErrorMessage(app)
+                    }
+                    _uiState.update { it.copy(profileMessage = msg) }
+                }
+            }
+        }
+    }
+
+    fun openConnectionsSheet(targetUserId: String, type: TelefamConnectionsListType) {
+        _uiState.update {
+            it.copy(
+                connectionsSheetType = type,
+                connectionsTargetUserId = targetUserId,
+                connectionsItems = emptyList(),
+                connectionsNextCursor = null,
+                hasMoreConnections = false,
+                isConnectionsLoading = true
+            )
+        }
+        loadConnectionsPage(reset = true)
+    }
+
+    fun dismissConnectionsSheet() {
+        _uiState.update {
+            it.copy(
+                connectionsSheetType = null,
+                connectionsItems = emptyList(),
+                connectionsNextCursor = null,
+                hasMoreConnections = false
+            )
+        }
+    }
+
+    fun loadMoreConnections() {
+        val state = _uiState.value
+        if (state.isConnectionsLoading || state.isConnectionsLoadingMore || !state.hasMoreConnections) return
+        loadConnectionsPage(reset = false)
+    }
+
+    private fun loadConnectionsPage(reset: Boolean) {
+        val viewerId = _uiState.value.session?.userId ?: return
+        val type = _uiState.value.connectionsSheetType ?: return
+        val targetId = _uiState.value.connectionsTargetUserId ?: return
+        val cursor = if (reset) null else _uiState.value.connectionsNextCursor
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isConnectionsLoading = reset,
+                    isConnectionsLoadingMore = !reset
+                )
+            }
+            when (
+                val res = profileStore.fetchContactsDirectory(
+                    viewerUserId = viewerId,
+                    tab = type.wireValue,
+                    targetUserId = targetId,
+                    query = "",
+                    cursor = cursor,
+                    limit = 20
+                )
+            ) {
+                is TelefamResult.Success -> {
+                    val merged = if (reset) {
+                        res.data.items
+                    } else {
+                        (_uiState.value.connectionsItems + res.data.items).distinctBy { it.userId }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            connectionsItems = merged,
+                            connectionsNextCursor = res.data.nextCursor,
+                            hasMoreConnections = res.data.hasMore,
+                            isConnectionsLoading = false,
+                            isConnectionsLoadingMore = false
+                        )
+                    }
+                    prefetchMediaIds(merged.mapNotNull { it.avatarMediaId })
+                }
+                is TelefamResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isConnectionsLoading = false,
+                            isConnectionsLoadingMore = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setContactNickname(targetUserId: String, rawNickname: String) {
+        val viewerId = _uiState.value.session?.userId ?: return
+        val cleanNickname = TelefamClientProfileSanitizer.sanitizeNickname(rawNickname)
+        viewModelScope.launch {
+            profileStore.setNicknameOfflineFirst(viewerId, targetUserId, cleanNickname)
+            _uiState.update { state ->
+                val patch: (TelefamContactSummaryDto) -> TelefamContactSummaryDto = { item ->
+                    if (item.userId == targetUserId) {
+                        item.copy(relation = item.relation.copy(nickname = cleanNickname.takeIf { it.isNotBlank() }))
+                    } else {
+                        item
+                    }
+                }
+                state.copy(
+                    contactsItems = state.contactsItems.map(patch),
+                    connectionsItems = state.connectionsItems.map(patch),
+                    selectedUserProfile = state.selectedUserProfile?.let(patch)
+                )
+            }
+        }
+    }
+
+    fun blockUser(targetUserId: String, block: Boolean) {
+        val viewerId = _uiState.value.session?.userId ?: return
+        viewModelScope.launch {
+            when (val res = profileStore.setBlockOfflineFirst(viewerId, targetUserId, block)) {
+                is TelefamResult.Success -> {
+                    applyBlockResult(res.data, block)
+                }
+                is TelefamResult.Failure -> Unit
+            }
+        }
+    }
+
+    fun submitUserReport(targetUserId: String, reasonCode: String, details: String) {
+        val viewerId = _uiState.value.session?.userId ?: return
+        viewModelScope.launch {
+            profileStore.submitReportOfflineFirst(viewerId, targetUserId, reasonCode, details)
+        }
+    }
+
+    private fun applyFollowActionResult(result: TelefamFollowActionResponseDto) {
+        applyUpdatedContact(result.targetProfile)
+        _uiState.update { it.copy(profile = result.ownerProfile) }
+    }
+
+    private fun applyBlockResult(result: TelefamBlockUserResponseDto, blocked: Boolean) {
+        _uiState.update { state ->
+            val updatedList = if (blocked) {
+                state.contactsItems.filterNot { it.userId == result.targetProfile.userId }
+            } else {
+                state.contactsItems.map { if (it.userId == result.targetProfile.userId) result.targetProfile else it }
+            }
+            val updatedConnections = if (blocked) {
+                state.connectionsItems.filterNot { it.userId == result.targetProfile.userId }
+            } else {
+                state.connectionsItems.map { if (it.userId == result.targetProfile.userId) result.targetProfile else it }
+            }
+            state.copy(
+                contactsItems = updatedList,
+                connectionsItems = updatedConnections,
+                selectedUserProfile = if (blocked && state.selectedUserProfile?.userId == result.targetProfile.userId) {
+                    null
+                } else {
+                    state.selectedUserProfile
+                },
+                profile = result.ownerProfile
+            )
+        }
+    }
+
+    private fun applyUpdatedContact(updated: TelefamContactSummaryDto) {
+        _uiState.update { state ->
+            state.copy(
+                contactsItems = state.contactsItems.map { if (it.userId == updated.userId) updated else it },
+                connectionsItems = state.connectionsItems.map { if (it.userId == updated.userId) updated else it },
+                selectedUserProfile = if (state.selectedUserProfile?.userId == updated.userId) updated else state.selectedUserProfile
+            )
+        }
+    }
+
+    private suspend fun prefetchMediaIds(mediaIds: List<String>) {
+        val distinct = mediaIds.distinct().filter { it.isNotBlank() && !_uiState.value.contactMediaBytesById.containsKey(it) }
+        if (distinct.isEmpty()) return
+        val downloaded = mutableMapOf<String, ByteArray>()
+        for (id in distinct) {
+            val bytes = profileStore.loadDecryptedMediaBytes(id)
+            if (bytes != null) {
+                downloaded[id] = bytes
+            }
+        }
+        if (downloaded.isNotEmpty()) {
+            _uiState.update { state ->
+                state.copy(contactMediaBytesById = state.contactMediaBytesById + downloaded)
+            }
+        }
+    }
+
+    fun selectCountry(country: TelefamCountry) {
+        _uiState.update { it.copy(selectedCountry = country, errorMessage = null) }
+    }
+
+    fun updatePhoneInput(input: String) {
+        val digitsOnly = input.filter { it.isDigit() }.take(15)
+        _uiState.update { it.copy(phoneInput = digitsOnly, errorMessage = null) }
+    }
+
+    fun updateOtpCode(input: String) {
+        val digitsOnly = input.filter { it.isDigit() }.take(6)
+        _uiState.update { it.copy(otpCode = digitsOnly, errorMessage = null) }
+    }
+
+    fun dismissError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun returnToPhoneEntry() {
+        tickerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                step = TelefamAuthStep.PHONE_ENTRY,
+                otpCode = "",
+                errorMessage = null,
+                isLoading = false
+            )
+        }
+    }
+
+    fun sendOtp() {
+        val state = _uiState.value
+        val app = getApplication<Application>()
+        val normalizedE164 = TelefamNativeCore.normalizeE164(
+            state.selectedCountry.dialCode,
+            state.phoneInput
+        )
+        if (!normalizedE164.matches(Regex("^\\+[1-9]\\d{6,14}$"))) {
+            _uiState.update {
+                it.copy(errorMessage = app.getString(R.string.telefam_error_invalid_phone))
+            }
+            return
+        }
+
+        val displayPhone = formatPhoneForDisplay(state.selectedCountry.dialCode, state.phoneInput)
+        requestOtpInternal(
+            phoneE164 = normalizedE164,
+            countryIso = state.selectedCountry.iso2,
+            displayPhone = displayPhone,
+            isResend = false
+        )
+    }
+
+    fun resendOtp() {
+        val state = _uiState.value
+        if (state.cooldownRemainingSeconds > 0L || state.isLoading) return
+        val phoneE164 = state.activePhoneE164
+        if (phoneE164.isBlank()) return
+
+        requestOtpInternal(
+            phoneE164 = phoneE164,
+            countryIso = state.selectedCountry.iso2,
+            displayPhone = state.formattedDisplayPhone,
+            isResend = true
+        )
+    }
+
+    private fun requestOtpInternal(
+        phoneE164: String,
+        countryIso: String,
+        displayPhone: String,
+        isResend: Boolean
+    ) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val persisted = cooldownStore.load(phoneE164)
+            val nowMs = clockMs()
+            if (persisted != null && nowMs < persisted.cooldownUntilEpochMs && isResend) {
+                val remaining = ((persisted.cooldownUntilEpochMs - nowMs) + 999L) / 1000L
+                startCooldownTicker(remaining, persisted.currentTierSeconds, persisted.sendAttemptCount)
+                return@launch
+            }
+
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+            when (val result = authApi.sendOtp(phoneE164, countryIso, fpHash)) {
+                is TelefamResult.Success -> {
+                    val data = result.data
+                    val cooldownSec = TelefamNativeCore.cooldownSecondsForAttempt(data.sendAttemptCount)
+                        .coerceAtLeast(data.cooldownSeconds)
+                    cooldownStore.save(
+                        phoneE164 = phoneE164,
+                        sendAttemptCount = data.sendAttemptCount,
+                        cooldownUntilEpochMs = data.cooldownUntilEpochMs,
+                        currentTierSeconds = cooldownSec
+                    )
+                    _uiState.update {
+                        it.copy(
+                            step = TelefamAuthStep.OTP_ENTRY,
+                            activePhoneE164 = phoneE164,
+                            formattedDisplayPhone = displayPhone,
+                            challengeId = data.challengeId,
+                            otpCode = "",
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                    startCooldownTicker(
+                        initialSeconds = cooldownSec,
+                        tierSeconds = cooldownSec,
+                        attemptCount = data.sendAttemptCount
+                    )
+                }
+
+                is TelefamResult.Failure -> {
+                    when (val err = result.error) {
+                        is TelefamApiFailure.CooldownActive -> {
+                            cooldownStore.save(
+                                phoneE164 = phoneE164,
+                                sendAttemptCount = err.attemptCount,
+                                cooldownUntilEpochMs = clockMs() + (err.remainingSeconds * 1000L),
+                                currentTierSeconds = TelefamNativeCore.cooldownSecondsForAttempt(err.attemptCount)
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    step = TelefamAuthStep.OTP_ENTRY,
+                                    activePhoneE164 = phoneE164,
+                                    formattedDisplayPhone = displayPhone,
+                                    isLoading = false,
+                                    errorMessage = null
+                                )
+                            }
+                            startCooldownTicker(
+                                initialSeconds = err.remainingSeconds,
+                                tierSeconds = TelefamNativeCore.cooldownSecondsForAttempt(err.attemptCount),
+                                attemptCount = err.attemptCount
+                            )
+                        }
+
+                        is TelefamApiFailure.NoInternet -> {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = TelefamErrorMapper.noInternetMessage(app)
+                                )
+                            }
+                        }
+
+                        is TelefamApiFailure.Unauthorized,
+                        is TelefamApiFailure.GenericError -> {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = TelefamErrorMapper.genericErrorMessage(app)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun verifyOtp() {
+        val state = _uiState.value
+        val app = getApplication<Application>()
+        if (state.otpCode.length != 6 || !state.otpCode.all { it.isDigit() }) {
+            _uiState.update {
+                it.copy(errorMessage = app.getString(R.string.telefam_error_invalid_otp))
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+            when (
+                val result = authApi.verifyOtp(
+                    challengeId = state.challengeId,
+                    phoneE164 = state.activePhoneE164,
+                    otpCode = state.otpCode,
+                    deviceFpHash = fpHash
+                )
+            ) {
+                is TelefamResult.Success -> {
+                    tickerJob?.cancel()
+                    cooldownStore.clear()
+                    sessionStorage.saveSession(result.data)
+                    profileStore.seedInitialProfile(result.data)
+                    observeActiveUserProfile(result.data.userId)
+                    _uiState.update {
+                        it.copy(
+                            step = TelefamAuthStep.AUTHENTICATED,
+                            activeHomeTab = TelefamHomeTab.CHATS,
+                            isLoading = false,
+                            errorMessage = null,
+                            session = result.data
+                        )
+                    }
+                }
+
+                is TelefamResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = result.error.userMessage
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun continueWithGoogle(activity: Activity) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            if (!TelefamErrorMapper.isNetworkAvailable(app)) {
+                _uiState.update {
+                    it.copy(errorMessage = TelefamErrorMapper.noInternetMessage(app))
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            when (val credResult = googleSignInHelper.requestGoogleIdToken(activity)) {
+                is TelefamGoogleCredentialResult.Success -> {
+                    val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+                    when (val apiRes = authApi.authenticateWithGoogle(credResult.idToken, fpHash)) {
+                        is TelefamResult.Success -> {
+                            tickerJob?.cancel()
+                            sessionStorage.saveSession(apiRes.data)
+                            profileStore.seedInitialProfile(apiRes.data)
+                            observeActiveUserProfile(apiRes.data.userId)
+                            _uiState.update {
+                                it.copy(
+                                    step = TelefamAuthStep.AUTHENTICATED,
+                                    activeHomeTab = TelefamHomeTab.CHATS,
+                                    isLoading = false,
+                                    errorMessage = null,
+                                    session = apiRes.data
+                                )
+                            }
+                        }
+
+                        is TelefamResult.Failure -> {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = apiRes.error.userMessage
+                                )
+                            }
+                        }
+                    }
+                }
+
+                TelefamGoogleCredentialResult.Cancelled -> {
+                    _uiState.update { it.copy(isLoading = false) }
+                }
+
+                TelefamGoogleCredentialResult.UnavailableOrFailed -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = TelefamErrorMapper.genericErrorMessage(app)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun signOut() {
+        val currentSession = _uiState.value.session
+        val currentTheme = _uiState.value.themeMode
+        viewModelScope.launch {
+            profileObserverJob?.cancel()
+            settingsObserverJob?.cancel()
+            if (currentSession != null) {
+                profileStore.clearProfileCache(currentSession.userId)
+            }
+            if (currentSession != null && currentSession.sessionToken.isNotBlank()) {
+                val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+                authApi.logout(
+                    sessionToken = currentSession.sessionToken,
+                    deviceFpHash = fpHash,
+                    refreshToken = currentSession.refreshToken.takeIf { it.isNotBlank() }
+                )
+            }
+            sessionStorage.clearSession()
+            tickerJob?.cancel()
+            val detected = TelefamCountryDetector.detect(getApplication())
+            _uiState.value = TelefamAuthUiState(
+                isInitializing = false,
+                themeMode = currentTheme,
+                selectedCountry = detected.country,
+                suggestedCountry = detected.country,
+                detectedSignals = detected.matchedSignals
+            )
+        }
+    }
+
+    private fun startCooldownTicker(
+        initialSeconds: Long,
+        tierSeconds: Long,
+        attemptCount: Int
+    ) {
+        tickerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                cooldownRemainingSeconds = initialSeconds.coerceAtLeast(0L),
+                currentTierSeconds = tierSeconds,
+                sendAttemptCount = attemptCount
+            )
+        }
+        if (initialSeconds <= 0L) return
+
+        tickerJob = viewModelScope.launch {
+            var remaining = initialSeconds
+            while (remaining > 0L) {
+                delay(1000L)
+                remaining -= 1L
+                _uiState.update { it.copy(cooldownRemainingSeconds = remaining) }
+            }
+        }
+    }
+
+    private fun formatPhoneForDisplay(dialCode: String, nationalInput: String): String {
+        val cleanNat = nationalInput.filter { it.isDigit() }.trimStart('0')
+        return if (cleanNat.length >= 6) {
+            val part1 = cleanNat.take(3)
+            val part2 = cleanNat.drop(3)
+            "$dialCode $part1 $part2"
+        } else {
+            "$dialCode $cleanNat"
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        tickerJob?.cancel()
+        profileObserverJob?.cancel()
+        settingsObserverJob?.cancel()
+        contactsSearchJob?.cancel()
+        contactsLoadJob?.cancel()
+    }
+
+    companion object {
+        fun formatDuration(seconds: Long): String {
+            val safe = seconds.coerceAtLeast(0L)
+            val hours = safe / 3600L
+            val minutes = (safe % 3600L) / 60L
+            val secs = safe % 60L
+            return if (hours > 0L) {
+                "%02d:%02d:%02d".format(hours, minutes, secs)
+            } else {
+                "%02d:%02d".format(minutes, secs)
+            }
+        }
+    }
+}

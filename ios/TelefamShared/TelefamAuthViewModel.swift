@@ -1,0 +1,1092 @@
+import Combine
+import Foundation
+
+public enum TelefamAuthStep: Sendable, Equatable {
+    case phoneEntry
+    case otpEntry
+    case authenticated
+}
+
+public enum TelefamHomeTab: String, Sendable, Equatable, CaseIterable {
+    case chats
+    case contacts
+    case post
+    case feeds
+    case profile
+}
+
+public enum TelefamContactsTab: String, Sendable, Equatable, CaseIterable {
+    case all = "ALL"
+    case suggestions = "SUGGESTIONS"
+    case followers = "FOLLOWERS"
+    case following = "FOLLOWING"
+}
+
+public enum TelefamConnectionsListType: String, Sendable, Equatable, Identifiable {
+    case followers = "FOLLOWERS"
+    case following = "FOLLOWING"
+    case subscribers = "SUBSCRIBERS"
+
+    public var id: String { rawValue }
+}
+
+public enum TelefamHomeOverlay: String, Sendable, Equatable {
+    case none
+    case privacySettings
+    case themesAndBubbles
+}
+
+@MainActor
+public final class TelefamAuthViewModel: ObservableObject {
+    @Published public var isInitializing: Bool = true
+    @Published public var step: TelefamAuthStep = .phoneEntry
+    @Published public var themeMode: TelefamThemeMode = .system
+    @Published public var activeHomeTab: TelefamHomeTab = .chats
+    @Published public var selectedCountry: TelefamCountry
+    @Published public var suggestedCountry: TelefamCountry?
+    @Published public var phoneInput: String = ""
+    @Published public var formattedDisplayPhone: String = ""
+    @Published public var activePhoneE164: String = ""
+    @Published public var otpCode: String = ""
+    @Published public var challengeId: String = ""
+    @Published public var sendAttemptCount: Int = 0
+    @Published public var cooldownRemainingSeconds: Int64 = 0
+    @Published public var currentTierSeconds: Int64 = 60
+    @Published public var isLoading: Bool = false
+    @Published public var errorMessage: String?
+    @Published public var session: TelefamAuthSessionResponseDto?
+
+    @Published public var profile: TelefamUserProfileDto?
+    @Published public var isProfileRefreshing: Bool = false
+    @Published public var isProfileSaving: Bool = false
+    @Published public var profileMessage: String?
+    @Published public var avatarData: Data?
+    @Published public var backgroundDataByKey: [String: Data] = [:]
+
+    @Published public var contactsTab: TelefamContactsTab = .all
+    @Published public var contactsSearchQuery: String = ""
+    @Published public var contactsItems: [TelefamContactSummaryDto] = []
+    @Published public var isContactsInitialLoading: Bool = false
+    @Published public var isContactsRefreshing: Bool = false
+    @Published public var isContactsLoadingMore: Bool = false
+    @Published public var hasMoreContacts: Bool = false
+    @Published public var contactsNextCursor: String? = nil
+
+    @Published public var selectedUserProfile: TelefamContactSummaryDto? = nil
+    @Published public var isUserProfileRefreshing: Bool = false
+    @Published public var connectionsSheetType: TelefamConnectionsListType? = nil
+    @Published public var connectionsTargetUserId: String? = nil
+    @Published public var connectionsItems: [TelefamContactSummaryDto] = []
+    @Published public var isConnectionsLoading: Bool = false
+    @Published public var isConnectionsLoadingMore: Bool = false
+    @Published public var hasMoreConnections: Bool = false
+    @Published public var connectionsNextCursor: String? = nil
+    @Published public var contactMediaDataById: [String: Data] = [:]
+
+    @Published public var activeHomeOverlay: TelefamHomeOverlay = .none
+    @Published public var privacySettings: TelefamPrivacySettingsDto = TelefamPrivacySettingsDto()
+    @Published public var appearanceSettings: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto()
+
+    private let authApi: TelefamAuthApi
+    private let cooldownStore: TelefamCooldownStore
+    private let sessionStorage: TelefamSessionStorage
+    private let profileStore: TelefamProfileStoreApi
+    private let appleCoordinator: TelefamAppleSignInCoordinator
+    private var tickerTask: Task<Void, Never>?
+    private var contactsSearchTask: Task<Void, Never>?
+    private var contactsLoadTask: Task<Void, Never>?
+    private var networkObserverId: UUID?
+
+    public init(
+        authApi: TelefamAuthApi = TelefamEncryptedApiClient(),
+        cooldownStore: TelefamCooldownStore = TelefamCooldownStore(),
+        sessionStorage: TelefamSessionStorage = TelefamEncryptedSessionStore(),
+        profileStore: TelefamProfileStoreApi? = nil,
+        appleCoordinator: TelefamAppleSignInCoordinator = TelefamAppleSignInCoordinator()
+    ) {
+        let detected = TelefamCountryDetector.detect()
+        self.selectedCountry = detected
+        self.suggestedCountry = detected
+        self.authApi = authApi
+        self.cooldownStore = cooldownStore
+        self.sessionStorage = sessionStorage
+        self.profileStore = profileStore ?? TelefamProfileStore(authApi: authApi, sessionStorage: sessionStorage)
+        self.appleCoordinator = appleCoordinator
+
+        self.networkObserverId = TelefamNetworkMonitor.shared.addObserver { [weak self] connected in
+            guard connected else { return }
+            Task { @MainActor [weak self] in
+                self?.syncPendingOnResume()
+            }
+        }
+
+        restoreEncryptedSessionOnLaunch()
+    }
+
+    deinit {
+        if let id = networkObserverId {
+            TelefamNetworkMonitor.shared.removeObserver(id)
+        }
+    }
+
+    private func restoreEncryptedSessionOnLaunch() {
+        Task {
+            let savedTheme = await sessionStorage.loadThemeMode()
+            let cached = await sessionStorage.loadSession()
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+            themeMode = savedTheme
+            if let cached,
+               cached.refreshExpiresAtEpochMs == 0 || nowMs < cached.refreshExpiresAtEpochMs {
+                session = cached
+                let seeded = await profileStore.seedInitialProfile(session: cached)
+                profile = seeded
+                let cachedBundle = await profileStore.loadCachedSettings(userId: cached.userId)
+                privacySettings = cachedBundle.privacy
+                appearanceSettings = cachedBundle.appearance
+                step = .authenticated
+                isInitializing = false
+                await resolveProfileMedia(seeded)
+                if !cached.refreshToken.isEmpty && nowMs + 120_000 >= cached.expiresAtEpochMs {
+                    await refreshSessionSilently(cached)
+                }
+                _ = await profileStore.syncPendingOperations()
+                if let synced = await profileStore.loadCachedProfile(userId: cached.userId) {
+                    profile = synced
+                    await resolveProfileMedia(synced)
+                }
+                let refreshedBundle = await profileStore.refreshSettings(userId: cached.userId)
+                privacySettings = refreshedBundle.privacy
+                appearanceSettings = refreshedBundle.appearance
+            } else {
+                if cached != nil {
+                    await sessionStorage.clearSession()
+                }
+                isInitializing = false
+            }
+        }
+    }
+
+    public func refreshSessionIfNeeded() {
+        guard let currentSession = session, !currentSession.refreshToken.isEmpty else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        guard nowMs + 120_000 >= currentSession.expiresAtEpochMs else { return }
+        Task {
+            await refreshSessionSilently(currentSession)
+        }
+    }
+
+    public func syncPendingOnResume() {
+        guard let userId = session?.userId else { return }
+        Task {
+            _ = await profileStore.syncPendingOperations()
+            let refreshedBundle = await profileStore.refreshSettings(userId: userId)
+            privacySettings = refreshedBundle.privacy
+            appearanceSettings = refreshedBundle.appearance
+            if let updated = await profileStore.loadCachedProfile(userId: userId) {
+                profile = updated
+                await resolveProfileMedia(updated)
+            } else {
+                _ = await profileStore.pullToRefreshProfile(userId: userId)
+            }
+            if activeHomeTab == .contacts {
+                await loadContactsDirectoryAsync(reset: true, isPullToRefresh: false)
+            }
+            if let targetId = selectedUserProfile?.userId,
+               case .success(let fresh) = await profileStore.fetchUserProfile(viewerUserId: userId, targetUserId: targetId) {
+                applyUpdatedContact(fresh)
+                let ids = ([fresh.avatarMediaId].compactMap { $0 }) + fresh.backgroundMediaIds
+                await prefetchContactMediaIds(ids)
+            }
+        }
+    }
+
+    public func openHomeOverlay(_ overlay: TelefamHomeOverlay) {
+        activeHomeOverlay = overlay
+        guard let userId = session?.userId else { return }
+        Task {
+            let bundle = await profileStore.refreshSettings(userId: userId)
+            privacySettings = bundle.privacy
+            appearanceSettings = bundle.appearance
+        }
+    }
+
+    public func closeHomeOverlay() {
+        activeHomeOverlay = .none
+    }
+
+    public func updatePrivacySettings(_ next: TelefamPrivacySettingsDto) {
+        guard let userId = session?.userId else { return }
+        let sanitized = TelefamClientProfileSanitizer.sanitizePrivacySettings(next)
+        privacySettings = sanitized
+        Task {
+            let persisted = await profileStore.updatePrivacyOfflineFirst(userId: userId, settings: sanitized)
+            privacySettings = persisted
+        }
+    }
+
+    public func selectWallpaperTheme(_ themeId: String) {
+        guard let userId = session?.userId else { return }
+        let cleanTheme = TelefamClientProfileSanitizer.sanitizeThemeId(themeId)
+        let currentBubble = appearanceSettings.bubbleColorId
+        appearanceSettings.themeId = cleanTheme
+        Task {
+            let persisted = await profileStore.updateAppearanceOfflineFirst(
+                userId: userId,
+                themeId: cleanTheme,
+                bubbleColorId: currentBubble
+            )
+            appearanceSettings = persisted
+        }
+    }
+
+    public func selectBubbleColor(_ bubbleColorId: String) {
+        guard let userId = session?.userId else { return }
+        let cleanBubble = TelefamClientProfileSanitizer.sanitizeBubbleColorId(bubbleColorId)
+        let currentTheme = appearanceSettings.themeId
+        appearanceSettings.bubbleColorId = cleanBubble
+        Task {
+            let persisted = await profileStore.updateAppearanceOfflineFirst(
+                userId: userId,
+                themeId: currentTheme,
+                bubbleColorId: cleanBubble
+            )
+            appearanceSettings = persisted
+        }
+    }
+
+    public func pullToRefreshProfile() async {
+        guard let userId = session?.userId, !isProfileRefreshing else { return }
+        isProfileRefreshing = true
+        profileMessage = nil
+        let result = await profileStore.pullToRefreshProfile(userId: userId)
+        switch result {
+        case .success(let remote):
+            profile = remote
+            await resolveProfileMedia(remote)
+            isProfileRefreshing = false
+
+        case .failure(let err):
+            isProfileRefreshing = false
+            if case .noInternet = err {
+                profileMessage = TelefamErrorMapper.noInternetMessage
+            } else {
+                profileMessage = TelefamErrorMapper.genericErrorMessage
+            }
+        }
+    }
+
+    public func clearProfileMessage() {
+        profileMessage = nil
+    }
+
+    public func saveProfileEdits(
+        displayName: String,
+        username: String,
+        bio: String,
+        gender: String,
+        countryIso: String?
+    ) {
+        guard let userId = session?.userId else { return }
+        let cleanUsername = TelefamClientProfileSanitizer.sanitizeUsernameDraft(username)
+        guard TelefamClientProfileSanitizer.isValidUsername(cleanUsername) else {
+            profileMessage = TelefamErrorMapper.invalidUsernameMessage
+            return
+        }
+
+        Task {
+            isProfileSaving = true
+            profileMessage = nil
+            let updated = await profileStore.updateProfileOfflineFirst(
+                userId: userId,
+                displayName: displayName,
+                username: cleanUsername,
+                bio: bio,
+                gender: gender,
+                countryIso: countryIso,
+                backgroundMediaIds: nil,
+                removeAvatar: false
+            )
+            profile = updated
+            await resolveProfileMedia(updated)
+            isProfileSaving = false
+        }
+    }
+
+    public func stageCroppedAvatar(_ processed: TelefamProcessedUploadImage) {
+        guard let userId = session?.userId else { return }
+        avatarData = processed.jpegBytes
+        Task {
+            isProfileSaving = true
+            profileMessage = nil
+            let updated = await profileStore.stageMediaOfflineFirst(
+                userId: userId,
+                mediaType: "AVATAR",
+                slotIndex: 0,
+                processed: processed
+            )
+            profile = updated
+            await resolveProfileMedia(updated)
+            isProfileSaving = false
+        }
+    }
+
+    public func stageCroppedBackground(slotIndex: Int, processed: TelefamProcessedUploadImage) {
+        guard let userId = session?.userId else { return }
+        Task {
+            isProfileSaving = true
+            profileMessage = nil
+            let updated = await profileStore.stageMediaOfflineFirst(
+                userId: userId,
+                mediaType: "BACKGROUND",
+                slotIndex: slotIndex,
+                processed: processed
+            )
+            profile = updated
+            await resolveProfileMedia(updated)
+            isProfileSaving = false
+        }
+    }
+
+    public func removeBackgroundAt(_ index: Int) {
+        guard let userId = session?.userId, var current = profile else { return }
+        guard index >= 0 && index < current.backgroundMediaIds.count else { return }
+        var nextIds = current.backgroundMediaIds
+        nextIds.remove(at: index)
+        Task {
+            isProfileSaving = true
+            let updated = await profileStore.updateProfileOfflineFirst(
+                userId: userId,
+                displayName: current.displayName,
+                username: current.username,
+                bio: current.bio,
+                gender: current.gender,
+                countryIso: current.countryIso,
+                backgroundMediaIds: nextIds,
+                removeAvatar: false
+            )
+            profile = updated
+            await resolveProfileMedia(updated)
+            isProfileSaving = false
+        }
+    }
+
+    private func resolveProfileMedia(_ prof: TelefamUserProfileDto) async {
+        if let avId = prof.avatarMediaId {
+            if let data = await profileStore.loadDecryptedMediaData(mediaKey: avId) {
+                if profile?.avatarMediaId == avId {
+                    avatarData = data
+                }
+            }
+        } else {
+            avatarData = nil
+        }
+
+        var nextMap = backgroundDataByKey.filter { prof.backgroundMediaIds.contains($0.key) }
+        for bgId in prof.backgroundMediaIds where nextMap[bgId] == nil {
+            if let data = await profileStore.loadDecryptedMediaData(mediaKey: bgId) {
+                nextMap[bgId] = data
+            }
+        }
+        backgroundDataByKey = nextMap
+    }
+
+    private func refreshSessionSilently(_ currentSession: TelefamAuthSessionResponseDto) async {
+        guard !currentSession.refreshToken.isEmpty else { return }
+        let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+        let result = await authApi.refreshSession(
+            refreshToken: currentSession.refreshToken,
+            deviceFpHash: fpHash
+        )
+        switch result {
+        case .success(let rotated):
+            await sessionStorage.saveSession(rotated)
+            session = rotated
+
+        case .failure(let err):
+            switch err {
+            case .unauthorized:
+                await profileStore.clearProfileCache(userId: currentSession.userId)
+                await sessionStorage.clearSession()
+                session = nil
+                profile = nil
+                avatarData = nil
+                backgroundDataByKey = [:]
+                step = .phoneEntry
+                activeHomeTab = .chats
+            case .noInternet, .genericError, .cooldownActive:
+                break
+            }
+        }
+    }
+
+    public func toggleThemeMode(currentlyDark: Bool) {
+        let next: TelefamThemeMode = currentlyDark ? .light : .dark
+        themeMode = next
+        Task {
+            await sessionStorage.saveThemeMode(next)
+        }
+    }
+
+    public func selectHomeTab(_ tab: TelefamHomeTab) {
+        activeHomeTab = tab
+        if tab == .contacts && contactsItems.isEmpty {
+            loadContactsDirectory(reset: true, isPullToRefresh: false)
+        }
+    }
+
+    public func selectContactsTab(_ tab: TelefamContactsTab) {
+        if contactsTab == tab && !contactsItems.isEmpty { return }
+        contactsTab = tab
+        contactsItems = []
+        contactsNextCursor = nil
+        hasMoreContacts = false
+        loadContactsDirectory(reset: true, isPullToRefresh: false)
+    }
+
+    public func updateContactsSearchQuery(_ query: String) {
+        contactsSearchQuery = query
+        contactsSearchTask?.cancel()
+        contactsSearchTask = Task {
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled else { return }
+            loadContactsDirectory(reset: true, isPullToRefresh: false)
+        }
+    }
+
+    public func refreshContacts() async {
+        await loadContactsDirectoryAsync(reset: true, isPullToRefresh: true)
+    }
+
+    public func loadMoreContacts() {
+        guard !isContactsInitialLoading && !isContactsLoadingMore && hasMoreContacts else { return }
+        loadContactsDirectory(reset: false, isPullToRefresh: false)
+    }
+
+    private func loadContactsDirectory(reset: Bool = true, isPullToRefresh: Bool) {
+        contactsLoadTask?.cancel()
+        contactsLoadTask = Task {
+            await loadContactsDirectoryAsync(reset: reset, isPullToRefresh: isPullToRefresh)
+        }
+    }
+
+    private func loadContactsDirectoryAsync(reset: Bool, isPullToRefresh: Bool) async {
+        guard let viewerId = session?.userId else { return }
+        let tab = contactsTab
+        let query = contactsSearchQuery
+        let cursor = reset ? nil : contactsNextCursor
+
+        isContactsInitialLoading = reset && !isPullToRefresh && contactsItems.isEmpty
+        isContactsRefreshing = isPullToRefresh
+        isContactsLoadingMore = !reset
+
+        if isPullToRefresh {
+            _ = await profileStore.syncPendingOperations()
+        }
+
+        let res = await profileStore.fetchContactsDirectory(
+            viewerUserId: viewerId,
+            tab: tab.rawValue,
+            targetUserId: nil,
+            query: query,
+            cursor: cursor,
+            limit: 20
+        )
+        switch res {
+        case .success(let resp):
+            let merged: [TelefamContactSummaryDto]
+            if reset {
+                merged = resp.items
+            } else {
+                var seen = Set(contactsItems.map(\.userId))
+                var combined = contactsItems
+                for item in resp.items where !seen.contains(item.userId) {
+                    seen.insert(item.userId)
+                    combined.append(item)
+                }
+                merged = combined
+            }
+            contactsItems = merged
+            contactsNextCursor = resp.nextCursor
+            hasMoreContacts = resp.hasMore
+            isContactsInitialLoading = false
+            isContactsRefreshing = false
+            isContactsLoadingMore = false
+            await prefetchContactMediaIds(merged.compactMap(\.avatarMediaId))
+
+        case .failure(let err):
+            isContactsInitialLoading = false
+            isContactsRefreshing = false
+            isContactsLoadingMore = false
+            if isPullToRefresh {
+                if case .noInternet = err {
+                    profileMessage = TelefamErrorMapper.noInternetMessage
+                } else {
+                    profileMessage = TelefamErrorMapper.genericErrorMessage
+                }
+            }
+        }
+    }
+
+    public func openUserProfile(_ contact: TelefamContactSummaryDto) {
+        guard let viewerId = session?.userId else { return }
+        selectedUserProfile = contact
+        connectionsSheetType = nil
+        isUserProfileRefreshing = false
+        Task {
+            let ids = ([contact.avatarMediaId].compactMap { $0 }) + contact.backgroundMediaIds
+            await prefetchContactMediaIds(ids)
+            if case .success(let fresh) = await profileStore.fetchUserProfile(viewerUserId: viewerId, targetUserId: contact.userId) {
+                applyUpdatedContact(fresh)
+                let freshIds = ([fresh.avatarMediaId].compactMap { $0 }) + fresh.backgroundMediaIds
+                await prefetchContactMediaIds(freshIds)
+            }
+        }
+    }
+
+    public func closeUserProfile() {
+        selectedUserProfile = nil
+        connectionsSheetType = nil
+        connectionsItems = []
+    }
+
+    public func refreshSelectedUserProfile() async {
+        guard let viewerId = session?.userId, let targetId = selectedUserProfile?.userId else { return }
+        isUserProfileRefreshing = true
+        _ = await profileStore.syncPendingOperations()
+        let res = await profileStore.fetchUserProfile(viewerUserId: viewerId, targetUserId: targetId)
+        switch res {
+        case .success(let fresh):
+            applyUpdatedContact(fresh)
+            let ids = ([fresh.avatarMediaId].compactMap { $0 }) + fresh.backgroundMediaIds
+            await prefetchContactMediaIds(ids)
+            isUserProfileRefreshing = false
+        case .failure(let err):
+            isUserProfileRefreshing = false
+            if case .noInternet = err {
+                profileMessage = TelefamErrorMapper.noInternetMessage
+            } else {
+                profileMessage = TelefamErrorMapper.genericErrorMessage
+            }
+        }
+    }
+
+    public func toggleFollowUser(targetUserId: String, follow: Bool) {
+        guard let viewerId = session?.userId else { return }
+        Task {
+            let res = await profileStore.toggleFollowOfflineFirst(
+                viewerUserId: viewerId,
+                targetUserId: targetUserId,
+                follow: follow
+            )
+            switch res {
+            case .success(let resp):
+                applyUpdatedContact(resp.targetProfile)
+                profile = resp.ownerProfile
+            case .failure(let err):
+                if case .noInternet = err {
+                    profileMessage = TelefamErrorMapper.noInternetMessage
+                } else {
+                    profileMessage = TelefamErrorMapper.genericErrorMessage
+                }
+            }
+        }
+    }
+
+    public func openConnectionsSheet(targetUserId: String, type: TelefamConnectionsListType) {
+        connectionsSheetType = type
+        connectionsTargetUserId = targetUserId
+        connectionsItems = []
+        connectionsNextCursor = nil
+        hasMoreConnections = false
+        isConnectionsLoading = true
+        loadConnectionsPage(reset: true)
+    }
+
+    public func dismissConnectionsSheet() {
+        connectionsSheetType = nil
+        connectionsItems = []
+        connectionsNextCursor = nil
+        hasMoreConnections = false
+    }
+
+    public func loadMoreConnections() {
+        guard !isConnectionsLoading && !isConnectionsLoadingMore && hasMoreConnections else { return }
+        loadConnectionsPage(reset: false)
+    }
+
+    private func loadConnectionsPage(reset: Bool) {
+        guard let viewerId = session?.userId,
+              let type = connectionsSheetType,
+              let targetId = connectionsTargetUserId else { return }
+        let cursor = reset ? nil : connectionsNextCursor
+        Task {
+            isConnectionsLoading = reset
+            isConnectionsLoadingMore = !reset
+            let res = await profileStore.fetchContactsDirectory(
+                viewerUserId: viewerId,
+                tab: type.rawValue,
+                targetUserId: targetId,
+                query: "",
+                cursor: cursor,
+                limit: 20
+            )
+            switch res {
+            case .success(let resp):
+                let merged: [TelefamContactSummaryDto]
+                if reset {
+                    merged = resp.items
+                } else {
+                    var seen = Set(connectionsItems.map(\.userId))
+                    var combined = connectionsItems
+                    for item in resp.items where !seen.contains(item.userId) {
+                        seen.insert(item.userId)
+                        combined.append(item)
+                    }
+                    merged = combined
+                }
+                connectionsItems = merged
+                connectionsNextCursor = resp.nextCursor
+                hasMoreConnections = resp.hasMore
+                isConnectionsLoading = false
+                isConnectionsLoadingMore = false
+                await prefetchContactMediaIds(merged.compactMap(\.avatarMediaId))
+            case .failure:
+                isConnectionsLoading = false
+                isConnectionsLoadingMore = false
+            }
+        }
+    }
+
+    public func setContactNickname(targetUserId: String, rawNickname: String) {
+        guard let viewerId = session?.userId else { return }
+        let clean = TelefamClientProfileSanitizer.sanitizeNickname(rawNickname)
+        Task {
+            _ = await profileStore.setNicknameOfflineFirst(
+                viewerUserId: viewerId,
+                targetUserId: targetUserId,
+                nickname: clean
+            )
+            let patch: (TelefamContactSummaryDto) -> TelefamContactSummaryDto = { item in
+                guard item.userId == targetUserId else { return item }
+                var copy = item
+                copy.relation.nickname = clean.isEmpty ? nil : clean
+                return copy
+            }
+            contactsItems = contactsItems.map(patch)
+            connectionsItems = connectionsItems.map(patch)
+            if let current = selectedUserProfile {
+                selectedUserProfile = patch(current)
+            }
+        }
+    }
+
+    public func blockUser(targetUserId: String, block: Bool) {
+        guard let viewerId = session?.userId else { return }
+        Task {
+            let res = await profileStore.setBlockOfflineFirst(
+                viewerUserId: viewerId,
+                targetUserId: targetUserId,
+                block: block
+            )
+            if case .success(let resp) = res {
+                if block {
+                    contactsItems.removeAll { $0.userId == resp.targetProfile.userId }
+                    connectionsItems.removeAll { $0.userId == resp.targetProfile.userId }
+                    if selectedUserProfile?.userId == resp.targetProfile.userId {
+                        selectedUserProfile = nil
+                    }
+                } else {
+                    applyUpdatedContact(resp.targetProfile)
+                }
+                profile = resp.ownerProfile
+            }
+        }
+    }
+
+    public func submitUserReport(targetUserId: String, reasonCode: String, details: String) {
+        guard let viewerId = session?.userId else { return }
+        Task {
+            _ = await profileStore.submitReportOfflineFirst(
+                viewerUserId: viewerId,
+                targetUserId: targetUserId,
+                reasonCode: reasonCode,
+                details: details
+            )
+        }
+    }
+
+    private func applyUpdatedContact(_ updated: TelefamContactSummaryDto) {
+        contactsItems = contactsItems.map { $0.userId == updated.userId ? updated : $0 }
+        connectionsItems = connectionsItems.map { $0.userId == updated.userId ? updated : $0 }
+        if selectedUserProfile?.userId == updated.userId {
+            selectedUserProfile = updated
+        }
+    }
+
+    private func prefetchContactMediaIds(_ mediaIds: [String]) async {
+        let distinct = Array(Set(mediaIds)).filter { !$0.isEmpty && contactMediaDataById[$0] == nil }
+        guard !distinct.isEmpty else { return }
+        var downloaded: [String: Data] = [:]
+        for id in distinct {
+            if let data = await profileStore.loadDecryptedMediaData(mediaKey: id) {
+                downloaded[id] = data
+            }
+        }
+        if !downloaded.isEmpty {
+            for (k, v) in downloaded {
+                contactMediaDataById[k] = v
+            }
+        }
+    }
+
+    public func selectCountry(_ country: TelefamCountry) {
+        selectedCountry = country
+        errorMessage = nil
+    }
+
+    public func updatePhoneInput(_ raw: String) {
+        let digitsOnly = String(raw.filter(\.isNumber).prefix(15))
+        phoneInput = digitsOnly
+        errorMessage = nil
+    }
+
+    public func updateOtpCode(_ raw: String) {
+        let digitsOnly = String(raw.filter(\.isNumber).prefix(6))
+        otpCode = digitsOnly
+        errorMessage = nil
+    }
+
+    public func returnToPhoneEntry() {
+        tickerTask?.cancel()
+        step = .phoneEntry
+        otpCode = ""
+        errorMessage = nil
+        isLoading = false
+    }
+
+    public func sendOtp() {
+        let normalized = TelefamNativeBridge.normalizeE164(
+            dialCode: selectedCountry.dialCode,
+            nationalNumber: phoneInput
+        )
+        guard Self.isValidE164(normalized) else {
+            errorMessage = TelefamErrorMapper.invalidPhoneMessage
+            return
+        }
+        let displayPhone = Self.formatPhoneForDisplay(
+            dialCode: selectedCountry.dialCode,
+            nationalInput: phoneInput
+        )
+        Task {
+            await requestOtpInternal(
+                phoneE164: normalized,
+                countryIso: selectedCountry.iso2,
+                displayPhone: displayPhone,
+                isResend: false
+            )
+        }
+    }
+
+    public func resendOtp() {
+        guard cooldownRemainingSeconds <= 0, !isLoading, !activePhoneE164.isEmpty else {
+            return
+        }
+        Task {
+            await requestOtpInternal(
+                phoneE164: activePhoneE164,
+                countryIso: selectedCountry.iso2,
+                displayPhone: formattedDisplayPhone,
+                isResend: true
+            )
+        }
+    }
+
+    private func requestOtpInternal(
+        phoneE164: String,
+        countryIso: String,
+        displayPhone: String,
+        isResend: Bool
+    ) async {
+        if let persisted = await cooldownStore.load(phoneE164: phoneE164) {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            if nowMs < persisted.cooldownUntilEpochMs, isResend {
+                let remaining = ((persisted.cooldownUntilEpochMs - nowMs) + 999) / 1000
+                startCooldownTicker(
+                    initialSeconds: remaining,
+                    tierSeconds: persisted.currentTierSeconds,
+                    attemptCount: persisted.sendAttemptCount
+                )
+                return
+            }
+        }
+
+        isLoading = true
+        errorMessage = nil
+        let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+        let result = await authApi.sendOtp(
+            phoneE164: phoneE164,
+            countryIso: countryIso,
+            deviceFpHash: fpHash
+        )
+
+        switch result {
+        case .success(let data):
+            let cooldownSec = max(
+                TelefamNativeBridge.cooldownSecondsForAttempt(Int32(data.sendAttemptCount)),
+                data.cooldownSeconds
+            )
+            await cooldownStore.save(
+                phoneE164: phoneE164,
+                sendAttemptCount: data.sendAttemptCount,
+                cooldownUntilEpochMs: data.cooldownUntilEpochMs,
+                currentTierSeconds: cooldownSec
+            )
+            step = .otpEntry
+            activePhoneE164 = phoneE164
+            formattedDisplayPhone = displayPhone
+            challengeId = data.challengeId
+            otpCode = ""
+            isLoading = false
+            errorMessage = nil
+            startCooldownTicker(
+                initialSeconds: cooldownSec,
+                tierSeconds: cooldownSec,
+                attemptCount: data.sendAttemptCount
+            )
+
+        case .failure(let err):
+            switch err {
+            case .cooldownActive(let remainingSeconds, _, let attemptCount, _):
+                let tierSec = TelefamNativeBridge.cooldownSecondsForAttempt(Int32(attemptCount))
+                let untilMs = Int64(Date().timeIntervalSince1970 * 1000) + (remainingSeconds * 1000)
+                await cooldownStore.save(
+                    phoneE164: phoneE164,
+                    sendAttemptCount: attemptCount,
+                    cooldownUntilEpochMs: untilMs,
+                    currentTierSeconds: tierSec
+                )
+                step = .otpEntry
+                activePhoneE164 = phoneE164
+                formattedDisplayPhone = displayPhone
+                isLoading = false
+                errorMessage = nil
+                startCooldownTicker(
+                    initialSeconds: remainingSeconds,
+                    tierSeconds: tierSec,
+                    attemptCount: attemptCount
+                )
+
+            case .noInternet:
+                isLoading = false
+                errorMessage = TelefamErrorMapper.noInternetMessage
+
+            case .unauthorized, .genericError:
+                isLoading = false
+                errorMessage = TelefamErrorMapper.genericErrorMessage
+            }
+        }
+    }
+
+    public func verifyOtp() {
+        guard otpCode.count == 6, otpCode.allSatisfy(\.isNumber) else {
+            errorMessage = TelefamErrorMapper.invalidOtpMessage
+            return
+        }
+
+        Task {
+            isLoading = true
+            errorMessage = nil
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let result = await authApi.verifyOtp(
+                challengeId: challengeId,
+                phoneE164: activePhoneE164,
+                otpCode: otpCode,
+                deviceFpHash: fpHash
+            )
+
+            switch result {
+            case .success(let authSession):
+                tickerTask?.cancel()
+                await cooldownStore.clear()
+                await sessionStorage.saveSession(authSession)
+                let seeded = await profileStore.seedInitialProfile(session: authSession)
+                let bundle = await profileStore.loadCachedSettings(userId: authSession.userId)
+                session = authSession
+                profile = seeded
+                privacySettings = bundle.privacy
+                appearanceSettings = bundle.appearance
+                activeHomeTab = .chats
+                activeHomeOverlay = .none
+                step = .authenticated
+                isLoading = false
+                errorMessage = nil
+                await resolveProfileMedia(seeded)
+                let syncedBundle = await profileStore.refreshSettings(userId: authSession.userId)
+                privacySettings = syncedBundle.privacy
+                appearanceSettings = syncedBundle.appearance
+
+            case .failure(let err):
+                isLoading = false
+                errorMessage = err.userMessage
+            }
+        }
+    }
+
+    public func continueWithApple() {
+        Task {
+            if !TelefamNetworkMonitor.shared.isConnected {
+                errorMessage = TelefamErrorMapper.noInternetMessage
+                return
+            }
+            isLoading = true
+            errorMessage = nil
+
+            let credResult = await appleCoordinator.requestIdentityToken()
+            switch credResult {
+            case .success(let identityToken):
+                let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+                let apiRes = await authApi.authenticateWithApple(
+                    identityToken: identityToken,
+                    deviceFpHash: fpHash
+                )
+                switch apiRes {
+                case .success(let authSession):
+                    tickerTask?.cancel()
+                    await sessionStorage.saveSession(authSession)
+                    let seeded = await profileStore.seedInitialProfile(session: authSession)
+                    let bundle = await profileStore.loadCachedSettings(userId: authSession.userId)
+                    session = authSession
+                    profile = seeded
+                    privacySettings = bundle.privacy
+                    appearanceSettings = bundle.appearance
+                    activeHomeTab = .chats
+                    activeHomeOverlay = .none
+                    step = .authenticated
+                    isLoading = false
+                    errorMessage = nil
+                    await resolveProfileMedia(seeded)
+                    let syncedBundle = await profileStore.refreshSettings(userId: authSession.userId)
+                    privacySettings = syncedBundle.privacy
+                    appearanceSettings = syncedBundle.appearance
+
+                case .failure(let err):
+                    isLoading = false
+                    errorMessage = err.userMessage
+                }
+
+            case .cancelled:
+                isLoading = false
+
+            case .unavailableOrFailed:
+                isLoading = false
+                errorMessage = TelefamErrorMapper.genericErrorMessage
+            }
+        }
+    }
+
+    public func signOut() {
+        let current = session
+        Task {
+            if let current {
+                await profileStore.clearProfileCache(userId: current.userId)
+            }
+            if let current, !current.sessionToken.isEmpty {
+                let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+                await authApi.logout(
+                    sessionToken: current.sessionToken,
+                    deviceFpHash: fpHash,
+                    refreshToken: current.refreshToken.isEmpty ? nil : current.refreshToken
+                )
+            }
+            await sessionStorage.clearSession()
+            tickerTask?.cancel()
+            let detected = TelefamCountryDetector.detect()
+            step = .phoneEntry
+            activeHomeTab = .chats
+            selectedCountry = detected
+            suggestedCountry = detected
+            phoneInput = ""
+            formattedDisplayPhone = ""
+            activePhoneE164 = ""
+            otpCode = ""
+            challengeId = ""
+            sendAttemptCount = 0
+            cooldownRemainingSeconds = 0
+            currentTierSeconds = 60
+            isLoading = false
+            errorMessage = nil
+            session = nil
+            profile = nil
+            avatarData = nil
+            backgroundDataByKey = [:]
+            profileMessage = nil
+            contactsTab = .all
+            contactsSearchQuery = ""
+            contactsItems = []
+            isContactsInitialLoading = false
+            isContactsRefreshing = false
+            isContactsLoadingMore = false
+            hasMoreContacts = false
+            contactsNextCursor = nil
+            selectedUserProfile = nil
+            isUserProfileRefreshing = false
+            connectionsSheetType = nil
+            connectionsTargetUserId = nil
+            connectionsItems = []
+            contactMediaDataById = [:]
+            activeHomeOverlay = .none
+            privacySettings = TelefamPrivacySettingsDto()
+            appearanceSettings = TelefamAppearanceSettingsDto()
+        }
+    }
+
+    private func startCooldownTicker(
+        initialSeconds: Int64,
+        tierSeconds: Int64,
+        attemptCount: Int
+    ) {
+        tickerTask?.cancel()
+        cooldownRemainingSeconds = max(0, initialSeconds)
+        currentTierSeconds = tierSeconds
+        sendAttemptCount = attemptCount
+
+        guard initialSeconds > 0 else { return }
+        tickerTask = Task { [weak self] in
+            var remaining = initialSeconds
+            while remaining > 0, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                remaining -= 1
+                self?.cooldownRemainingSeconds = remaining
+            }
+        }
+    }
+
+    public static func formatDuration(_ seconds: Int64) -> String {
+        let safe = max(0, seconds)
+        let hours = safe / 3600
+        let minutes = (safe % 3600) / 60
+        let secs = safe % 60
+        if hours > 0 {
+            return String(format: "%02d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%02d:%02d", minutes, secs)
+    }
+
+    private static func formatPhoneForDisplay(dialCode: String, nationalInput: String) -> String {
+        var clean = String(nationalInput.filter(\.isNumber))
+        while clean.hasPrefix("0") {
+            clean.removeFirst()
+        }
+        if clean.count >= 6 {
+            let splitIndex = clean.index(clean.startIndex, offsetBy: 3)
+            return "\(dialCode) \(clean[..<splitIndex]) \(clean[splitIndex...])"
+        }
+        return "\(dialCode) \(clean)"
+    }
+
+    private static func isValidE164(_ value: String) -> Bool {
+        value.range(of: "^\\+[1-9]\\d{6,14}$", options: .regularExpression) != nil
+    }
+}
