@@ -17,3 +17,6 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+android-release-signing.env
