@@ -22,6 +22,7 @@ import io.ktor.server.plugins.ratelimit.RateLimitName
 import io.ktor.server.plugins.ratelimit.rateLimit
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
+import io.ktor.server.response.ApplicationSendPipeline
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -158,6 +159,11 @@ fun Application.configureTelefamBackend(
     appleVerifier: AppleIdentityTokenVerifier = RemoteAppleIdentityTokenVerifier(),
     otpDeliveryHook: (phoneE164: String, otpCode: String) -> Unit = { _, _ -> }
 ) {
+    sendPipeline.intercept(ApplicationSendPipeline.Before) {
+        store.persistPendingState()
+        proceed()
+    }
+
     val sanitizedErrorMsg: String = run {
         val envMsg = System.getenv("TELEFAM_SANITIZED_ERROR_MSG")?.trim()
         if (!envMsg.isNullOrEmpty()) {
@@ -230,7 +236,11 @@ fun Application.configureTelefamBackend(
 
     routing {
         get("/api/v1/health") {
-            call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))
+            val databaseReady = store.persistenceHealthCheck()
+            call.respond(
+                if (databaseReady) HttpStatusCode.OK else HttpStatusCode.ServiceUnavailable,
+                mapOf("status" to if (databaseReady) "ok" else "degraded", "database" to if (databaseReady) "connected" else "unavailable")
+            )
         }
 
         rateLimit(RateLimitName("telefam_auth")) {
@@ -1545,6 +1555,7 @@ fun Application.configureTelefamBackend(
                             val ids = action.messageIds.orEmpty()
                             val res = store.markMessageReceipts(userId, peerId, ids, action.receiptType ?: "READ")
                             if (res.updatedCount > 0) {
+                                store.persistPendingState()
                                 pushWsEventToUser(
                                     peerId,
                                     TelefamWsServerEvent(
@@ -1574,6 +1585,7 @@ fun Application.configureTelefamBackend(
                             )
                             val outcome = store.sendEncryptedChatMessage(userId, payload, fp)
                             if (outcome is TelefamAuthStoreAndRateLimiter.SendChatResult.Success) {
+                                store.persistPendingState()
                                 val wire = outcome.message
                                 val event = TelefamWsServerEvent(
                                     eventType = "MESSAGE",
@@ -1615,7 +1627,27 @@ fun Application.configureTelefamBackend(
 
 fun main() {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
-    embeddedServer(Netty, port = port, host = "0.0.0.0") {
-        configureTelefamBackend()
-    }.start(wait = true)
+    val postgres = TelefamPostgresRepository.fromEnvironment()
+    val security = TelefamBackendSecurityEngine.fromEnv()
+    val store = TelefamAuthStoreAndRateLimiter(
+        security = security,
+        auditSink = postgres,
+        statePersistence = postgres
+    )
+    val mediaSanitizer = TelefamMediaSanitizer(persistentStorage = postgres).also {
+        it.restoreMedia(postgres.loadAllMedia())
+    }
+    val server = embeddedServer(Netty, port = port, host = "0.0.0.0") {
+        configureTelefamBackend(
+            security = security,
+            auditSink = postgres,
+            store = store,
+            mediaSanitizer = mediaSanitizer
+        )
+    }
+    try {
+        server.start(wait = true)
+    } finally {
+        postgres.close()
+    }
 }

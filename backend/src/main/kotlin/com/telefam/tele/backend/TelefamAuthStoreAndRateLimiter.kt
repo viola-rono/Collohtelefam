@@ -5,7 +5,12 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import kotlin.concurrent.withLock
 
 data class TelefamAuditRecord(
@@ -67,8 +72,19 @@ data class ChallengeRecord(
 class TelefamAuthStoreAndRateLimiter(
     private val security: TelefamBackendSecurityEngine,
     private val auditSink: TelefamAuditSink,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val statePersistence: TelefamStatePersistence? = null
 ) {
+    constructor(
+        security: TelefamBackendSecurityEngine,
+        auditSink: TelefamAuditSink,
+        clockMs: () -> Long
+    ) : this(security, auditSink, clockMs, null)
+
+    private val dirtyRevision = AtomicLong(0L)
+    private val persistedRevision = AtomicLong(0L)
+    private val persistenceLock = ReentrantLock()
+    private val stateJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val subjectLocks = ConcurrentHashMap<String, ReentrantLock>()
     private val cooldownStates = ConcurrentHashMap<String, MutableCooldownState>()
     private val rateBuckets = ConcurrentHashMap<String, MutableRateBucket>()
@@ -104,6 +120,7 @@ class TelefamAuthStoreAndRateLimiter(
     private val messagesByConversation = ConcurrentHashMap<String, MutableList<StoredChatMessage>>()
     private val userPresenceMap = ConcurrentHashMap<String, MutablePresenceState>()
 
+    @Serializable
     private data class StoredReport(
         val reportId: String,
         val reporterId: String,
@@ -114,6 +131,7 @@ class TelefamAuthStoreAndRateLimiter(
         val createdAtMs: Long
     )
 
+    @Serializable
     private data class StoredE2eeBundle(
         val userId: String,
         val registrationId: Int,
@@ -128,6 +146,7 @@ class TelefamAuthStoreAndRateLimiter(
         val updatedAtMs: Long
     )
 
+    @Serializable
     private data class StoredE2eeBackup(
         val userId: String,
         val wrappedPayloadB64: String,
@@ -139,6 +158,7 @@ class TelefamAuthStoreAndRateLimiter(
         val updatedAtMs: Long
     )
 
+    @Serializable
     private data class StoredConversation(
         val conversationId: String,
         val userAId: String,
@@ -149,6 +169,7 @@ class TelefamAuthStoreAndRateLimiter(
         var disappearingTtlSeconds: Long = 0L
     )
 
+    @Serializable
     private data class StoredChatMessage(
         val messageId: String,
         val conversationId: String,
@@ -171,17 +192,20 @@ class TelefamAuthStoreAndRateLimiter(
         var lastSeenMs: Long = 0L
     )
 
+    @Serializable
     private data class MutableCooldownState(
         var sendCount: Int,
         var cooldownUntilMs: Long,
         var resetAtMs: Long
     )
 
+    @Serializable
     private data class MutableRateBucket(
         var count: Int,
         var resetAtMs: Long
     )
 
+    @Serializable
     data class StoredUser(
         val userId: String,
         val phoneHash: String?,
@@ -191,6 +215,7 @@ class TelefamAuthStoreAndRateLimiter(
         val displayIdentifier: String
     )
 
+    @Serializable
     data class StoredSession(
         val sessionId: String,
         val userId: String,
@@ -207,6 +232,7 @@ class TelefamAuthStoreAndRateLimiter(
         var revoked: Boolean = false
     )
 
+    @Serializable
     data class StoredProfile(
         val userId: String,
         val displayNameEnc: String,
@@ -225,6 +251,168 @@ class TelefamAuthStoreAndRateLimiter(
         val profileVersion: Long = 1L,
         val updatedAtMs: Long
     )
+
+    @Serializable
+    private data class PersistedChallenge(
+        val challengeId: String,
+        val phoneHash: String,
+        val otpHmac: String,
+        val attemptCount: Int,
+        val verifyAttempts: Int,
+        val expiresAtMs: Long,
+        val consumed: Boolean,
+        val deviceFpHash: String,
+        val ipHash: String
+    )
+
+    @Serializable
+    private data class PersistentStateSnapshot(
+        val cooldownStates: Map<String, MutableCooldownState> = emptyMap(),
+        val challenges: Map<String, PersistedChallenge> = emptyMap(),
+        val usersByPhoneHash: Map<String, StoredUser> = emptyMap(),
+        val usersByGoogleSubHash: Map<String, StoredUser> = emptyMap(),
+        val usersByAppleSubHash: Map<String, StoredUser> = emptyMap(),
+        val sessions: Map<String, StoredSession> = emptyMap(),
+        val profilesByUserId: Map<String, StoredProfile> = emptyMap(),
+        val followingMap: Map<String, Set<String>> = emptyMap(),
+        val followersMap: Map<String, Set<String>> = emptyMap(),
+        val subscribersMap: Map<String, Set<String>> = emptyMap(),
+        val nicknamesMap: Map<String, Map<String, String>> = emptyMap(),
+        val blocksMap: Map<String, Set<String>> = emptyMap(),
+        val reportsMap: Map<String, StoredReport> = emptyMap(),
+        val privacySettingsMap: Map<String, TelefamPrivacySettingsDto> = emptyMap(),
+        val appearanceSettingsMap: Map<String, TelefamAppearanceSettingsDto> = emptyMap(),
+        val userSocialTimestamps: Map<String, List<Long>> = emptyMap(),
+        val userTargetToggleCounts: Map<String, Int> = emptyMap(),
+        val e2eeBundlesMap: Map<String, StoredE2eeBundle> = emptyMap(),
+        val e2eePreKeysMap: Map<String, List<TelefamPreKeyDto>> = emptyMap(),
+        val e2eeBackupsMap: Map<String, StoredE2eeBackup> = emptyMap(),
+        val conversationsMap: Map<String, StoredConversation> = emptyMap(),
+        val messagesByConversation: Map<String, List<StoredChatMessage>> = emptyMap()
+    )
+
+    init {
+        restorePersistentState()
+    }
+
+    private fun markPersistentStateDirty() {
+        dirtyRevision.incrementAndGet()
+    }
+
+    fun persistPendingState() {
+        val persistence = statePersistence ?: return
+        if (dirtyRevision.get() <= persistedRevision.get()) return
+        persistenceLock.withLock {
+            val revision = dirtyRevision.get()
+            if (revision <= persistedRevision.get()) return
+            persistence.saveState(stateJson.encodeToString(exportPersistentState()))
+            persistedRevision.set(revision)
+        }
+    }
+
+    fun persistenceHealthCheck(): Boolean = statePersistence?.healthCheck() ?: true
+
+    private fun exportPersistentState(): PersistentStateSnapshot {
+        val cooldownCopy = cooldownStates.mapValues { (_, value) ->
+            synchronized(value) { MutableCooldownState(value.sendCount, value.cooldownUntilMs, value.resetAtMs) }
+        }
+        val challengeCopy = challenges.mapValues { (_, value) ->
+            PersistedChallenge(
+                challengeId = value.challengeId,
+                phoneHash = value.phoneHash,
+                otpHmac = value.otpHmac,
+                attemptCount = value.attemptCount,
+                verifyAttempts = value.verifyAttempts.get(),
+                expiresAtMs = value.expiresAtMs,
+                consumed = value.consumed,
+                deviceFpHash = value.deviceFpHash,
+                ipHash = value.ipHash
+            )
+        }
+        val profileCopy = profileMutationLock.withLock { profilesByUserId.toMap() }
+        val followingCopy = socialMutationLock.withLock { followingMap.mapValues { it.value.toSet() } }
+        val followersCopy = socialMutationLock.withLock { followersMap.mapValues { it.value.toSet() } }
+        val subscribersCopy = socialMutationLock.withLock { subscribersMap.mapValues { it.value.toSet() } }
+        val blocksCopy = socialMutationLock.withLock { blocksMap.mapValues { it.value.toSet() } }
+        val nicknameCopy = socialMutationLock.withLock { nicknamesMap.mapValues { it.value.toMap() } }
+        val privacyCopy = settingsMutationLock.withLock { privacySettingsMap.toMap() }
+        val appearanceCopy = settingsMutationLock.withLock { appearanceSettingsMap.toMap() }
+        val e2eeBundlesCopy = e2eeLock.withLock { e2eeBundlesMap.toMap() }
+        val e2eePreKeysCopy = e2eeLock.withLock { e2eePreKeysMap.mapValues { it.value.toList() } }
+        val e2eeBackupsCopy = e2eeLock.withLock { e2eeBackupsMap.toMap() }
+        val conversationsCopy = chatLock.withLock { conversationsMap.mapValues { it.value.copy() } }
+        val messagesCopy = chatLock.withLock { messagesByConversation.mapValues { (_, list) -> list.map { it.copy() } } }
+        val timestampsCopy = userSocialTimestamps.mapValues { (_, values) -> synchronized(values) { values.toList() } }
+        return PersistentStateSnapshot(
+            cooldownStates = cooldownCopy,
+            challenges = challengeCopy,
+            usersByPhoneHash = usersByPhoneHash.toMap(),
+            usersByGoogleSubHash = usersByGoogleSubHash.toMap(),
+            usersByAppleSubHash = usersByAppleSubHash.toMap(),
+            sessions = sessions.mapValues { it.value.copy() },
+            profilesByUserId = profileCopy,
+            followingMap = followingCopy,
+            followersMap = followersCopy,
+            subscribersMap = subscribersCopy,
+            nicknamesMap = nicknameCopy,
+            blocksMap = blocksCopy,
+            reportsMap = reportsMap.toMap(),
+            privacySettingsMap = privacyCopy,
+            appearanceSettingsMap = appearanceCopy,
+            userSocialTimestamps = timestampsCopy,
+            userTargetToggleCounts = userTargetToggleCounts.mapValues { it.value.get() },
+            e2eeBundlesMap = e2eeBundlesCopy,
+            e2eePreKeysMap = e2eePreKeysCopy,
+            e2eeBackupsMap = e2eeBackupsCopy,
+            conversationsMap = conversationsCopy,
+            messagesByConversation = messagesCopy
+        )
+    }
+
+    private fun restorePersistentState() {
+        val serialized = statePersistence?.loadState() ?: return
+        val snapshot = stateJson.decodeFromString<PersistentStateSnapshot>(serialized)
+        cooldownStates.putAll(snapshot.cooldownStates.mapValues { (_, value) ->
+            MutableCooldownState(value.sendCount, value.cooldownUntilMs, value.resetAtMs)
+        })
+        challenges.putAll(snapshot.challenges.mapValues { (_, value) ->
+            ChallengeRecord(
+                challengeId = value.challengeId,
+                phoneHash = value.phoneHash,
+                otpHmac = value.otpHmac,
+                attemptCount = value.attemptCount,
+                verifyAttempts = AtomicInteger(value.verifyAttempts),
+                expiresAtMs = value.expiresAtMs,
+                consumed = value.consumed,
+                deviceFpHash = value.deviceFpHash,
+                ipHash = value.ipHash
+            )
+        })
+        usersByPhoneHash.putAll(snapshot.usersByPhoneHash)
+        usersByGoogleSubHash.putAll(snapshot.usersByGoogleSubHash)
+        usersByAppleSubHash.putAll(snapshot.usersByAppleSubHash)
+        sessions.putAll(snapshot.sessions.mapValues { it.value.copy() })
+        sessions.values.forEach { sessionsByRefreshHash[it.refreshTokenHash] = it }
+        profilesByUserId.putAll(snapshot.profilesByUserId)
+        snapshot.profilesByUserId.values.forEach { usernamesIndex[it.username] = it.userId }
+        snapshot.followingMap.forEach { (key, values) -> followingMap[key] = ConcurrentHashMap.newKeySet<String>().apply { addAll(values) } }
+        snapshot.followersMap.forEach { (key, values) -> followersMap[key] = ConcurrentHashMap.newKeySet<String>().apply { addAll(values) } }
+        snapshot.subscribersMap.forEach { (key, values) -> subscribersMap[key] = ConcurrentHashMap.newKeySet<String>().apply { addAll(values) } }
+        snapshot.blocksMap.forEach { (key, values) -> blocksMap[key] = ConcurrentHashMap.newKeySet<String>().apply { addAll(values) } }
+        snapshot.nicknamesMap.forEach { (key, values) -> nicknamesMap[key] = ConcurrentHashMap<String, String>().apply { putAll(values) } }
+        reportsMap.putAll(snapshot.reportsMap)
+        privacySettingsMap.putAll(snapshot.privacySettingsMap)
+        appearanceSettingsMap.putAll(snapshot.appearanceSettingsMap)
+        snapshot.userSocialTimestamps.forEach { (key, values) -> userSocialTimestamps[key] = values.toMutableList() }
+        snapshot.userTargetToggleCounts.forEach { (key, value) -> userTargetToggleCounts[key] = AtomicInteger(value) }
+        e2eeBundlesMap.putAll(snapshot.e2eeBundlesMap)
+        snapshot.e2eePreKeysMap.forEach { (key, values) -> e2eePreKeysMap[key] = values.toMutableList() }
+        e2eeBackupsMap.putAll(snapshot.e2eeBackupsMap)
+        conversationsMap.putAll(snapshot.conversationsMap.mapValues { it.value.copy() })
+        snapshot.messagesByConversation.forEach { (key, values) -> messagesByConversation[key] = values.map { it.copy() }.toMutableList() }
+        dirtyRevision.set(0L)
+        persistedRevision.set(0L)
+    }
 
     sealed class RefreshSessionResult {
         data class Success(val session: TelefamAuthSessionResponse) : RefreshSessionResult()
@@ -370,6 +558,7 @@ class TelefamAuthStoreAndRateLimiter(
                 val count = if (prev == null || now >= prev.resetAtMs) 1 else prev.sendCount + 1
                 MutableCooldownState(count, untilMs, now + COOLDOWN_RESET_WINDOW_MS)
             }
+            markPersistentStateDirty()
 
             CooldownCheckResult(
                 allowed = true,
@@ -403,6 +592,7 @@ class TelefamAuthStoreAndRateLimiter(
             ipHash = ipHash
         )
         challenges[challengeId] = record
+        markPersistentStateDirty()
         return record to otpCode
     }
 
@@ -419,6 +609,7 @@ class TelefamAuthStoreAndRateLimiter(
             return null
         }
         val attempt = challenge.verifyAttempts.incrementAndGet()
+        markPersistentStateDirty()
         if (attempt > MAX_VERIFY_ATTEMPTS) {
             challenge.consumed = true
             return null
@@ -664,6 +855,7 @@ class TelefamAuthStoreAndRateLimiter(
         )
         sessions[accessHash] = sessionRecord
         sessionsByRefreshHash[refreshHash] = sessionRecord
+        markPersistentStateDirty()
 
         return TelefamAuthSessionResponse(
             userId = userId,
@@ -756,6 +948,7 @@ class TelefamAuthStoreAndRateLimiter(
                 updatedAtMs = now
             )
             profilesByUserId[userId] = updated
+            markPersistentStateDirty()
 
             auditSink.record(
                 TelefamAuditRecord(
@@ -802,6 +995,7 @@ class TelefamAuthStoreAndRateLimiter(
                 )
             }
             profilesByUserId[userId] = updated
+            markPersistentStateDirty()
             auditSink.record(
                 TelefamAuditRecord(
                     userId = userId,
@@ -919,6 +1113,7 @@ class TelefamAuthStoreAndRateLimiter(
         val toggleCount = userTargetToggleCounts
             .computeIfAbsent("$viewerId:$targetId") { AtomicInteger(0) }
             .incrementAndGet()
+        markPersistentStateDirty()
         if (toggleCount >= 6) {
             score += 40
             signals.add("TARGET_CHURN_$toggleCount")
@@ -1110,6 +1305,7 @@ class TelefamAuthStoreAndRateLimiter(
                 viewerFollowing.remove(targetUserId)
                 targetFollowers.remove(viewerUserId)
             }
+            markPersistentStateDirty()
 
             syncProfileSocialCounts(viewerUserId)
             syncProfileSocialCounts(targetUserId)
@@ -1153,6 +1349,7 @@ class TelefamAuthStoreAndRateLimiter(
         } else {
             ownerMap[targetUserId] = security.encryptSensitiveField(cleanNickname)
         }
+        markPersistentStateDirty()
 
         auditSink.record(
             TelefamAuditRecord(
@@ -1189,6 +1386,7 @@ class TelefamAuthStoreAndRateLimiter(
             } else {
                 viewerBlocks.remove(targetUserId)
             }
+            markPersistentStateDirty()
 
             auditSink.record(
                 TelefamAuditRecord(
@@ -1229,6 +1427,7 @@ class TelefamAuthStoreAndRateLimiter(
             riskScore = fp.riskScore,
             createdAtMs = now
         )
+        markPersistentStateDirty()
         auditSink.record(
             TelefamAuditRecord(
                 userId = reporterUserId,
@@ -1299,6 +1498,7 @@ class TelefamAuthStoreAndRateLimiter(
                 updatedAtEpochMs = clockMs()
             )
             privacySettingsMap[userId] = next
+            markPersistentStateDirty()
             auditSink.record(
                 TelefamAuditRecord(
                     userId = userId,
@@ -1350,6 +1550,7 @@ class TelefamAuthStoreAndRateLimiter(
                 updatedAtEpochMs = clockMs()
             )
             appearanceSettingsMap[userId] = next
+            markPersistentStateDirty()
             auditSink.record(
                 TelefamAuditRecord(
                     userId = userId,
@@ -1411,6 +1612,7 @@ class TelefamAuthStoreAndRateLimiter(
         sessions.values
             .filter { it.tokenFamilyId == tokenFamilyId }
             .forEach { it.revoked = true }
+        markPersistentStateDirty()
     }
 
     fun revokeSession(
@@ -1520,6 +1722,7 @@ class TelefamAuthStoreAndRateLimiter(
                     }
                 }
             }
+            markPersistentStateDirty()
             auditSink.record(
                 TelefamAuditRecord(
                     userId = userId,
@@ -1549,6 +1752,7 @@ class TelefamAuthStoreAndRateLimiter(
             val bundle = e2eeBundlesMap[targetUserId] ?: return@withLock null
             val preKeys = e2eePreKeysMap[targetUserId]
             val popped = if (!preKeys.isNullOrEmpty()) preKeys.removeAt(0) else null
+            if (popped != null) markPersistentStateDirty()
             auditSink.record(
                 TelefamAuditRecord(
                     userId = viewerUserId,
@@ -1602,6 +1806,7 @@ class TelefamAuthStoreAndRateLimiter(
                 updatedAtMs = now
             )
             e2eeBackupsMap[userId] = stored
+            markPersistentStateDirty()
             auditSink.record(
                 TelefamAuditRecord(
                     userId = userId,
@@ -1730,6 +1935,7 @@ class TelefamAuthStoreAndRateLimiter(
             )
             list.add(stored)
             conv.lastMessageAtMs = now
+            markPersistentStateDirty()
 
             val recipientMuteUntil = if (recipientId == conv.userAId) conv.muteAProtectedUntilMs else conv.muteBProtectedUntilMs
             val recipientMuted = recipientMuteUntil > now
@@ -1819,11 +2025,14 @@ class TelefamAuthStoreAndRateLimiter(
             val conv = conversationsMap[convId]
             val allMsgs = messagesByConversation[convId].orEmpty()
             // Mark any incoming messages without delivered timestamp as delivered now
+            var deliveryChanged = false
             allMsgs.forEach { m ->
                 if (m.recipientId == viewerUserId && m.deliveredAtMs == null) {
                     m.deliveredAtMs = now
+                    deliveryChanged = true
                 }
             }
+            if (deliveryChanged) markPersistentStateDirty()
             val filtered = allMsgs.filter { it.createdAtMs > afterEpochMs }.takeLast(safeLimit)
             val mutedUntil = conv?.let {
                 if (viewerUserId == it.userAId) it.muteAProtectedUntilMs else it.muteBProtectedUntilMs
@@ -1872,6 +2081,7 @@ class TelefamAuthStoreAndRateLimiter(
                 }
             }
         }
+        if (updated > 0) markPersistentStateDirty()
         return TelefamChatReceiptResponse(
             updatedCount = updated,
             receiptType = if (normalizedType == "READ" && allowReadReceipt) "READ" else "DELIVERED",
@@ -1920,6 +2130,7 @@ class TelefamAuthStoreAndRateLimiter(
                 }
             }
             validatedTtl?.let { conv.disappearingTtlSeconds = it }
+            markPersistentStateDirty()
 
             val activeMuteUntil = if (viewerUserId == conv.userAId) conv.muteAProtectedUntilMs else conv.muteBProtectedUntilMs
             auditSink.record(
@@ -1971,9 +2182,11 @@ class TelefamAuthStoreAndRateLimiter(
     }
 
     private fun purgeExpiredMessagesLocked(now: Long) {
+        var removed = false
         messagesByConversation.values.forEach { list ->
-            list.removeAll { it.expiresAtMs != null && now >= it.expiresAtMs }
+            if (list.removeAll { it.expiresAtMs != null && now >= it.expiresAtMs }) removed = true
         }
+        if (removed) markPersistentStateDirty()
     }
 
     private fun toWireMessage(m: StoredChatMessage): TelefamChatMessageWireDto {

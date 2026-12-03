@@ -34,7 +34,8 @@ sealed class MediaValidationOutcome {
 }
 
 class TelefamMediaSanitizer(
-    private val storageDir: Path? = resolveDefaultMediaDir()
+    private val storageDir: Path? = resolveDefaultMediaDir(),
+    private val persistentStorage: TelefamMediaPersistence? = null
 ) {
     private val secureRandom = SecureRandom()
     private val inMemoryObjects = ConcurrentHashMap<String, StoredMediaObject>()
@@ -148,6 +149,7 @@ class TelefamMediaSanitizer(
             height = cleanImage.height,
             bytes = finalJpegBytes
         )
+        persistentStorage?.saveMedia(inMemoryObjects.getValue(randomMediaId))
 
         return MediaValidationOutcome.Valid(
             TelefamSanitizedMediaResult(
@@ -183,6 +185,12 @@ class TelefamMediaSanitizer(
             }
         }
         return null
+    }
+
+    fun restoreMedia(objects: Iterable<StoredMediaObject>) {
+        objects.forEach { obj ->
+            if (safeMediaIdRegex.matches(obj.mediaId)) inMemoryObjects[obj.mediaId] = obj
+        }
     }
 
     private fun detectMagicFormat(bytes: ByteArray): String? {
