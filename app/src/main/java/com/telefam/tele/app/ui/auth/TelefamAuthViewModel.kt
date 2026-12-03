@@ -9,15 +9,21 @@ import com.telefam.tele.app.core.TelefamCountryDetector
 import com.telefam.tele.app.core.TelefamCountrySignalSource
 import com.telefam.tele.app.core.TelefamFingerprintProvider
 import com.telefam.tele.app.core.TelefamNativeCore
+import com.telefam.tele.app.data.TelefamAndroidKeystoreCipherBox
 import com.telefam.tele.app.data.TelefamApiFailure
+import com.telefam.tele.app.data.TelefamAppearanceSettingsDto
 import com.telefam.tele.app.data.TelefamAuthApi
 import com.telefam.tele.app.data.TelefamAuthSessionResponseDto
 import com.telefam.tele.app.data.TelefamBlockUserResponseDto
+import com.telefam.tele.app.data.TelefamChatMessageItem
+import com.telefam.tele.app.data.TelefamChatRepository
 import com.telefam.tele.app.data.TelefamClientProfileSanitizer
 import com.telefam.tele.app.data.TelefamContactSummaryDto
+import com.telefam.tele.app.data.TelefamConversationUiItem
 import com.telefam.tele.app.data.TelefamCooldownStore
 import com.telefam.tele.app.data.TelefamCountries
 import com.telefam.tele.app.data.TelefamCountry
+import com.telefam.tele.app.data.TelefamDecryptedChatPayloadDto
 import com.telefam.tele.app.data.TelefamEncryptedApiClient
 import com.telefam.tele.app.data.TelefamEncryptedSessionStore
 import com.telefam.tele.app.data.TelefamErrorMapper
@@ -28,11 +34,19 @@ import com.telefam.tele.app.data.TelefamPrivacySettingsDto
 import com.telefam.tele.app.data.TelefamProcessedUploadImage
 import com.telefam.tele.app.data.TelefamProfileRepository
 import com.telefam.tele.app.data.TelefamProfileStoreApi
-import com.telefam.tele.app.data.TelefamAppearanceSettingsDto
 import com.telefam.tele.app.data.TelefamResult
+import com.telefam.tele.app.data.TelefamSafetyNumberSummary
+import com.telefam.tele.app.data.TelefamSendSoundPlayer
 import com.telefam.tele.app.data.TelefamSessionStorage
+import com.telefam.tele.app.data.TelefamSignalEngine
+import com.telefam.tele.app.data.TelefamStickerItemDto
+import com.telefam.tele.app.data.TelefamStickerRepository
 import com.telefam.tele.app.data.TelefamThemeMode
 import com.telefam.tele.app.data.TelefamUserProfileDto
+import com.telefam.tele.app.data.TelefamWebSocketClient
+import com.telefam.tele.app.data.local.TelefamEncryptedMediaCache
+import com.telefam.tele.app.data.local.TelefamRoomDatabase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +54,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 enum class TelefamAuthStep {
     PHONE_ENTRY,
@@ -71,7 +86,10 @@ enum class TelefamConnectionsListType(val wireValue: String) {
 enum class TelefamHomeOverlay {
     NONE,
     PRIVACY_SETTINGS,
-    THEMES_AND_BUBBLES
+    THEMES_AND_BUBBLES,
+    INDIVIDUAL_CHAT,
+    CHAT_MEDIA_HISTORY,
+    CHAT_VERIFY_ENCRYPTION
 }
 
 data class TelefamAuthUiState(
@@ -120,7 +138,21 @@ data class TelefamAuthUiState(
     val contactMediaBytesById: Map<String, ByteArray> = emptyMap(),
     val activeHomeOverlay: TelefamHomeOverlay = TelefamHomeOverlay.NONE,
     val privacySettings: TelefamPrivacySettingsDto = TelefamPrivacySettingsDto(),
-    val appearanceSettings: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto()
+    val appearanceSettings: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto(),
+    val conversations: List<TelefamConversationUiItem> = emptyList(),
+    val activeChatPeer: TelefamContactSummaryDto? = null,
+    val activeChatMessages: List<TelefamChatMessageItem> = emptyList(),
+    val activeChatMediaHistory: List<TelefamChatMessageItem> = emptyList(),
+    val isPeerTyping: Boolean = false,
+    val activeSafetyNumber: TelefamSafetyNumberSummary? = null,
+    val stickerCategory: String = "STICKER",
+    val stickerSearchQuery: String = "",
+    val stickerItems: List<TelefamStickerItemDto> = emptyList(),
+    val stickerCachedBytesById: Map<String, ByteArray> = emptyMap(),
+    val isStickersLoading: Boolean = false,
+    val isStickersLoadingMore: Boolean = false,
+    val hasMoreStickers: Boolean = false,
+    val stickerNextCursor: String? = null
 )
 
 class TelefamAuthViewModel(
@@ -157,11 +189,56 @@ class TelefamAuthViewModel(
     }
     val uiState: StateFlow<TelefamAuthUiState> = _uiState.asStateFlow()
 
+    private val roomDb = TelefamRoomDatabase.getInstance(application)
+    private val profileDao = roomDb.profileDao()
+    private val mediaCache = TelefamEncryptedMediaCache(application)
+    private val cipherBox = TelefamAndroidKeystoreCipherBox(keyAlias = "telefam_profile_room_key_v1")
+    private val networkCheck: () -> Boolean = { TelefamErrorMapper.isNetworkAvailable(application) }
+
+    private val signalEngine = TelefamSignalEngine(
+        profileDao = profileDao,
+        authApi = authApi,
+        cipherBox = cipherBox,
+        isNetworkAvailable = networkCheck
+    )
+
+    private val chatRepository = TelefamChatRepository(
+        profileDao = profileDao,
+        sessionStorage = sessionStorage,
+        authApi = authApi,
+        signalEngine = signalEngine,
+        cipherBox = cipherBox,
+        deviceFingerprintProvider = { fingerprintProvider.getDeviceFingerprintHash() },
+        isNetworkAvailable = networkCheck,
+        scheduleBackgroundSync = { TelefamProfileRepository.scheduleWorkManagerSync(application) }
+    )
+
+    private val stickerRepository = TelefamStickerRepository(
+        profileDao = profileDao,
+        mediaCache = mediaCache,
+        authApi = authApi,
+        assetDownloader = { url ->
+            (authApi as? TelefamEncryptedApiClient)?.downloadStickerAsset(url)
+        },
+        isNetworkAvailable = networkCheck
+    )
+
+    private val webSocketClient = TelefamWebSocketClient(
+        okHttpClient = (authApi as? TelefamEncryptedApiClient)?.sharedOkHttpClient() ?: OkHttpClient(),
+        urlProvider = { (authApi as? TelefamEncryptedApiClient)?.buildWebSocketUrl() }
+    )
+
     private var tickerJob: Job? = null
     private var profileObserverJob: Job? = null
     private var settingsObserverJob: Job? = null
+    private var conversationsObserverJob: Job? = null
+    private var chatMessagesObserverJob: Job? = null
+    private var wsEventsJob: Job? = null
+    private var typingClearJob: Job? = null
     private var contactsSearchJob: Job? = null
     private var contactsLoadJob: Job? = null
+    private var stickersSearchJob: Job? = null
+    private var stickersLoadJob: Job? = null
     private var lastResolvedAvatarKey: String? = null
 
     init {
@@ -188,6 +265,7 @@ class TelefamAuthViewModel(
                         session = cachedSession
                     )
                 }
+                startAuthenticatedChatServices(cachedSession)
                 // Silently rotate refresh token if access token is expired or within 2 minutes of expiry
                 if (cachedSession.refreshToken.isNotBlank() &&
                     now + 120_000L >= cachedSession.expiresAtEpochMs
@@ -296,10 +374,13 @@ class TelefamAuthViewModel(
     }
 
     fun syncPendingOnResume() {
-        val userId = _uiState.value.session?.userId ?: return
-        viewModelScope.launch {
+        val session = _uiState.value.session ?: return
+        val userId = session.userId
+        viewModelScope.launch(Dispatchers.IO) {
             profileStore.syncPendingOperations()
+            chatRepository.syncPendingChatOps()
             profileStore.refreshSettings(userId)
+            chatRepository.refreshConversations(userId)
             if (_uiState.value.profile == null) {
                 profileStore.pullToRefreshProfile(userId)
             }
@@ -312,6 +393,17 @@ class TelefamAuthViewModel(
                     applyUpdatedContact(res.data)
                     prefetchMediaIds(listOfNotNull(res.data.avatarMediaId) + res.data.backgroundMediaIds)
                 }
+            }
+            _uiState.value.activeChatPeer?.let { activePeer ->
+                chatRepository.refreshConversationMessages(
+                    ownerUserId = userId,
+                    peerProfile = activePeer,
+                    readReceiptEnabled = _uiState.value.privacySettings.readReceipt
+                )
+            }
+            if (!webSocketClient.isConnected.value) {
+                val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+                webSocketClient.connect(session.sessionToken, fpHash)
             }
         }
     }
@@ -326,6 +418,314 @@ class TelefamAuthViewModel(
 
     fun closeHomeOverlay() {
         _uiState.update { it.copy(activeHomeOverlay = TelefamHomeOverlay.NONE) }
+    }
+
+    private fun startAuthenticatedChatServices(session: TelefamAuthSessionResponseDto) {
+        conversationsObserverJob?.cancel()
+        conversationsObserverJob = viewModelScope.launch {
+            chatRepository.observeConversations(session.userId).collect { items ->
+                _uiState.update { it.copy(conversations = items) }
+                prefetchMediaIds(items.mapNotNull { it.peerProfile.avatarMediaId })
+            }
+        }
+
+        wsEventsJob?.cancel()
+        wsEventsJob = viewModelScope.launch {
+            webSocketClient.events.collect { event ->
+                val currentState = _uiState.value
+                val ownerId = currentState.session?.userId ?: return@collect
+                if (event.eventType == "TYPING") {
+                    if (event.senderId == currentState.activeChatPeer?.userId) {
+                        val typing = event.isTyping == true
+                        _uiState.update { it.copy(isPeerTyping = typing) }
+                        typingClearJob?.cancel()
+                        if (typing) {
+                            typingClearJob = viewModelScope.launch {
+                                delay(4_000L)
+                                _uiState.update { it.copy(isPeerTyping = false) }
+                            }
+                        }
+                    }
+                } else {
+                    chatRepository.handleIncomingWebSocketEvent(
+                        ownerUserId = ownerId,
+                        event = event,
+                        activeChatPeerId = if (currentState.activeHomeOverlay == TelefamHomeOverlay.INDIVIDUAL_CHAT) {
+                            currentState.activeChatPeer?.userId
+                        } else {
+                            null
+                        },
+                        readReceiptEnabled = currentState.privacySettings.readReceipt
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+            signalEngine.ensureInitializedAndBackedUp(session, fpHash)
+            chatRepository.syncPendingChatOps()
+            chatRepository.refreshConversations(session.userId)
+            stickerRepository.prefetchDefaultStickersSilently(session, fpHash)
+            webSocketClient.connect(session.sessionToken, fpHash)
+        }
+        loadStickersPage(reset = true)
+    }
+
+    fun openChatWithUser(peer: TelefamContactSummaryDto) {
+        val session = _uiState.value.session ?: return
+        chatMessagesObserverJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeChatPeer = peer,
+                selectedUserProfile = null,
+                connectionsSheetType = null,
+                activeHomeOverlay = TelefamHomeOverlay.INDIVIDUAL_CHAT,
+                isPeerTyping = false,
+                activeSafetyNumber = null
+            )
+        }
+        chatMessagesObserverJob = viewModelScope.launch {
+            chatRepository.observeMessages(session.userId, peer.userId).collect { msgs ->
+                _uiState.update { it.copy(activeChatMessages = msgs) }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            prefetchMediaIds(listOfNotNull(peer.avatarMediaId))
+            chatRepository.refreshConversationMessages(
+                ownerUserId = session.userId,
+                peerProfile = peer,
+                readReceiptEnabled = _uiState.value.privacySettings.readReceipt
+            )
+        }
+        if (_uiState.value.stickerItems.isEmpty()) {
+            loadStickersPage(reset = true)
+        }
+    }
+
+    fun closeIndividualChat() {
+        chatMessagesObserverJob?.cancel()
+        typingClearJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeHomeOverlay = TelefamHomeOverlay.NONE,
+                activeChatPeer = null,
+                activeChatMessages = emptyList(),
+                activeChatMediaHistory = emptyList(),
+                isPeerTyping = false
+            )
+        }
+    }
+
+    fun openPeerProfileFromChat() {
+        val peer = _uiState.value.activeChatPeer ?: return
+        _uiState.update { it.copy(activeHomeOverlay = TelefamHomeOverlay.NONE) }
+        openUserProfile(peer)
+    }
+
+    fun sendTextMessage(text: String, replyTo: TelefamChatMessageItem?) {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        val clean = TelefamClientProfileSanitizer.sanitizeChatMessageText(text)
+        if (clean.isBlank()) return
+        val replySender = replyTo?.let {
+            if (it.isOutgoing) {
+                _uiState.value.profile?.displayName ?: "You"
+            } else {
+                peer.relation.nickname?.takeIf { n -> n.isNotBlank() } ?: peer.displayName
+            }
+        }
+        TelefamSendSoundPlayer.playSendChime()
+        viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.sendMessageOfflineFirst(
+                ownerUserId = session.userId,
+                peerProfile = peer,
+                payload = TelefamDecryptedChatPayloadDto(
+                    text = clean,
+                    contentKind = "TEXT",
+                    replyToMessageId = replyTo?.messageId,
+                    replyPreviewText = replyTo?.text?.take(120),
+                    replySenderName = replySender
+                )
+            )
+        }
+    }
+
+    fun sendStickerMessage(item: TelefamStickerItemDto, replyTo: TelefamChatMessageItem?) {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        val replySender = replyTo?.let {
+            if (it.isOutgoing) {
+                _uiState.value.profile?.displayName ?: "You"
+            } else {
+                peer.relation.nickname?.takeIf { n -> n.isNotBlank() } ?: peer.displayName
+            }
+        }
+        TelefamSendSoundPlayer.playSendChime()
+        viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.sendMessageOfflineFirst(
+                ownerUserId = session.userId,
+                peerProfile = peer,
+                payload = TelefamDecryptedChatPayloadDto(
+                    text = item.emoji.ifBlank { item.title },
+                    contentKind = item.category,
+                    stickerId = item.stickerId,
+                    stickerUrl = item.mediaUrl,
+                    stickerTitle = item.title,
+                    stickerEmoji = item.emoji,
+                    replyToMessageId = replyTo?.messageId,
+                    replyPreviewText = replyTo?.text?.take(120),
+                    replySenderName = replySender
+                )
+            )
+        }
+    }
+
+    fun sendGreetingSticker() {
+        val foxSticker = TelefamStickerRepository.fallbackBuiltinStickers().first()
+        sendStickerMessage(foxSticker, null)
+    }
+
+    fun updateTypingState(isTyping: Boolean) {
+        val peer = _uiState.value.activeChatPeer ?: return
+        if (_uiState.value.privacySettings.typingIndicators == "NOBODY") return
+        webSocketClient.sendTyping(peer.userId, isTyping)
+    }
+
+    fun updateChatMute(durationSeconds: Long) {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.updateChatPreferencesOfflineFirst(
+                ownerUserId = session.userId,
+                peerProfile = peer,
+                muteDurationSeconds = durationSeconds
+            )
+        }
+    }
+
+    fun updateChatDisappearing(ttlSeconds: Long) {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.updateChatPreferencesOfflineFirst(
+                ownerUserId = session.userId,
+                peerProfile = peer,
+                disappearingTtlSeconds = ttlSeconds
+            )
+        }
+    }
+
+    fun openChatMediaHistory() {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        _uiState.update { it.copy(activeHomeOverlay = TelefamHomeOverlay.CHAT_MEDIA_HISTORY) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = chatRepository.listMediaLinksDocsLocal(session.userId, peer.userId)
+            _uiState.update { it.copy(activeChatMediaHistory = items) }
+        }
+    }
+
+    fun openVerifyEncryption() {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        _uiState.update { it.copy(activeHomeOverlay = TelefamHomeOverlay.CHAT_VERIFY_ENCRYPTION) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+            val summary = signalEngine.computeSafetyNumber(session, fpHash, peer.userId)
+            _uiState.update { it.copy(activeSafetyNumber = summary) }
+        }
+    }
+
+    fun togglePeerVerified(verified: Boolean) {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        val current = _uiState.value.activeSafetyNumber ?: return
+        _uiState.update { it.copy(activeSafetyNumber = current.copy(isVerified = verified)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            signalEngine.setPeerSafetyVerified(session.userId, peer.userId, current.digits60, verified)
+        }
+    }
+
+    fun selectStickerCategory(category: String) {
+        if (_uiState.value.stickerCategory.equals(category, ignoreCase = true) &&
+            _uiState.value.stickerItems.isNotEmpty()
+        ) {
+            return
+        }
+        _uiState.update {
+            it.copy(
+                stickerCategory = category.uppercase(),
+                stickerItems = emptyList(),
+                stickerNextCursor = null,
+                hasMoreStickers = false
+            )
+        }
+        loadStickersPage(reset = true)
+    }
+
+    fun updateStickerSearchQuery(query: String) {
+        _uiState.update { it.copy(stickerSearchQuery = query) }
+        stickersSearchJob?.cancel()
+        stickersSearchJob = viewModelScope.launch {
+            delay(250L)
+            loadStickersPage(reset = true)
+        }
+    }
+
+    fun loadMoreStickers() {
+        val s = _uiState.value
+        if (s.isStickersLoading || s.isStickersLoadingMore || !s.hasMoreStickers) return
+        loadStickersPage(reset = false)
+    }
+
+    fun ensureStickerPreviewBytes(item: TelefamStickerItemDto) {
+        if (_uiState.value.stickerCachedBytesById.containsKey(item.stickerId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = stickerRepository.loadOrFetchStickerBytes(item) ?: return@launch
+            _uiState.update { state ->
+                state.copy(
+                    stickerCachedBytesById = state.stickerCachedBytesById + (item.stickerId to bytes)
+                )
+            }
+        }
+    }
+
+    private fun loadStickersPage(reset: Boolean) {
+        val state = _uiState.value
+        val cursor = if (reset) null else state.stickerNextCursor
+        stickersLoadJob?.cancel()
+        stickersLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStickersLoading = reset,
+                    isStickersLoadingMore = !reset
+                )
+            }
+            val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+            val page = stickerRepository.loadCatalogPage(
+                session = _uiState.value.session,
+                deviceFpHash = fpHash,
+                category = _uiState.value.stickerCategory,
+                query = _uiState.value.stickerSearchQuery,
+                cursor = cursor,
+                limit = 24
+            )
+            _uiState.update { current ->
+                val merged = if (reset) {
+                    page.items
+                } else {
+                    (current.stickerItems + page.items).distinctBy { it.stickerId }
+                }
+                current.copy(
+                    stickerItems = merged,
+                    stickerNextCursor = page.nextCursor,
+                    hasMoreStickers = page.hasMore,
+                    isStickersLoading = false,
+                    isStickersLoadingMore = false
+                )
+            }
+        }
     }
 
     fun updatePrivacySettings(next: TelefamPrivacySettingsDto) {
@@ -493,7 +893,13 @@ class TelefamAuthViewModel(
                 when (result.error) {
                     is TelefamApiFailure.Unauthorized -> {
                         profileObserverJob?.cancel()
+                        settingsObserverJob?.cancel()
+                        conversationsObserverJob?.cancel()
+                        chatMessagesObserverJob?.cancel()
+                        wsEventsJob?.cancel()
+                        webSocketClient.disconnect()
                         profileStore.clearProfileCache(currentSession.userId)
+                        chatRepository.clearChatDataForUser(currentSession.userId)
                         sessionStorage.clearSession()
                         val detected = TelefamCountryDetector.detect(getApplication())
                         _uiState.update { state ->
@@ -852,6 +1258,11 @@ class TelefamAuthViewModel(
                 } else {
                     state.selectedUserProfile
                 },
+                activeChatPeer = if (state.activeChatPeer?.userId == result.targetProfile.userId) {
+                    result.targetProfile
+                } else {
+                    state.activeChatPeer
+                },
                 profile = result.ownerProfile
             )
         }
@@ -862,7 +1273,8 @@ class TelefamAuthViewModel(
             state.copy(
                 contactsItems = state.contactsItems.map { if (it.userId == updated.userId) updated else it },
                 connectionsItems = state.connectionsItems.map { if (it.userId == updated.userId) updated else it },
-                selectedUserProfile = if (state.selectedUserProfile?.userId == updated.userId) updated else state.selectedUserProfile
+                selectedUserProfile = if (state.selectedUserProfile?.userId == updated.userId) updated else state.selectedUserProfile,
+                activeChatPeer = if (state.activeChatPeer?.userId == updated.userId) updated else state.activeChatPeer
             )
         }
     }
@@ -1074,6 +1486,7 @@ class TelefamAuthViewModel(
                     sessionStorage.saveSession(result.data)
                     profileStore.seedInitialProfile(result.data)
                     observeActiveUserProfile(result.data.userId)
+                    startAuthenticatedChatServices(result.data)
                     _uiState.update {
                         it.copy(
                             step = TelefamAuthStep.AUTHENTICATED,
@@ -1116,6 +1529,7 @@ class TelefamAuthViewModel(
                             sessionStorage.saveSession(apiRes.data)
                             profileStore.seedInitialProfile(apiRes.data)
                             observeActiveUserProfile(apiRes.data.userId)
+                            startAuthenticatedChatServices(apiRes.data)
                             _uiState.update {
                                 it.copy(
                                     step = TelefamAuthStep.AUTHENTICATED,
@@ -1160,8 +1574,14 @@ class TelefamAuthViewModel(
         viewModelScope.launch {
             profileObserverJob?.cancel()
             settingsObserverJob?.cancel()
+            conversationsObserverJob?.cancel()
+            chatMessagesObserverJob?.cancel()
+            wsEventsJob?.cancel()
+            typingClearJob?.cancel()
+            webSocketClient.disconnect()
             if (currentSession != null) {
                 profileStore.clearProfileCache(currentSession.userId)
+                chatRepository.clearChatDataForUser(currentSession.userId)
             }
             if (currentSession != null && currentSession.sessionToken.isNotBlank()) {
                 val fpHash = fingerprintProvider.getDeviceFingerprintHash()
@@ -1225,8 +1645,15 @@ class TelefamAuthViewModel(
         tickerJob?.cancel()
         profileObserverJob?.cancel()
         settingsObserverJob?.cancel()
+        conversationsObserverJob?.cancel()
+        chatMessagesObserverJob?.cancel()
+        wsEventsJob?.cancel()
+        typingClearJob?.cancel()
         contactsSearchJob?.cancel()
         contactsLoadJob?.cancel()
+        stickersSearchJob?.cancel()
+        stickersLoadJob?.cancel()
+        webSocketClient.disconnect()
     }
 
     companion object {

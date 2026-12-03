@@ -1,5 +1,7 @@
 package com.telefam.tele.backend
 
+import io.ktor.client.plugins.websocket.WebSockets as ClientWebSockets
+import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -7,6 +9,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
 import kotlinx.serialization.json.Json
 import java.util.Base64
 import javax.crypto.Mac
@@ -812,6 +816,247 @@ class TelefamBackendTest {
         )
         assertEquals("arch_vaulted_stair", savedAppear.themeId)
         assertEquals("aurora_teal", savedAppear.bubbleColorId)
+    }
+
+    @Test
+    fun `e2ee key exchange, zero-knowledge backup, chat messaging, disappearing preferences, stickers, and websocket live push work`() = testApplication {
+        nowMs = 1_700_000_000_000L
+        val auditSink = InMemoryTelefamAuditSink()
+        val store = TelefamAuthStoreAndRateLimiter(security, auditSink) { nowMs }
+        val stickerSvc = TelefamStickerCatalogService(clockMs = { nowMs }, remoteFetcher = { null })
+        application {
+            configureTelefamBackend(
+                security = security,
+                auditSink = auditSink,
+                store = store,
+                stickerCatalogService = stickerSvc,
+                googleVerifier = object : GoogleIdTokenVerifier {
+                    override suspend fun verify(idToken: String): Pair<String, String>? = when (idToken) {
+                        "tok_alice" -> "sub_chat_alice" to "alice_chat@telefam.test"
+                        "tok_bob" -> "sub_chat_bob" to "bob_chat@telefam.test"
+                        else -> null
+                    }
+                },
+                appleVerifier = object : AppleIdentityTokenVerifier {
+                    override suspend fun verify(identityToken: String): Pair<String, String>? = null
+                }
+            )
+        }
+
+        val fpAlice = "a".repeat(64)
+        val fpBob = "b".repeat(64)
+
+        suspend fun signIn(tok: String, fp: String): TelefamAuthSessionResponse {
+            val env = encryptClientEnvelope("/api/v1/auth/google", fp, nowMs, json.encodeToString(TelefamGoogleAuthPayload(tok, fp)))
+            val resp = client.post("/api/v1/auth/google") {
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(env))
+            }
+            assertEquals(HttpStatusCode.OK, resp.status)
+            return json.decodeFromString(decryptClientEnvelope("/api/v1/auth/google|response|$fp", json.decodeFromString(resp.bodyAsText())))
+        }
+
+        val alice = signIn("tok_alice", fpAlice)
+        val bob = signIn("tok_bob", fpBob)
+
+        // Register Bob's Signal prekey bundle + 2 one-time prekeys
+        val regEnv = encryptClientEnvelope(
+            "/api/v1/e2ee/keys/register",
+            fpBob,
+            nowMs,
+            json.encodeToString(
+                TelefamRegisterE2eeKeysPayload(
+                    sessionToken = bob.sessionToken,
+                    deviceFingerprintHash = fpBob,
+                    registrationId = 14421,
+                    deviceId = 1,
+                    identityKeyB64 = "BOB_ID_KEY",
+                    signedPreKeyId = 7,
+                    signedPreKeyB64 = "BOB_SPK",
+                    signedPreKeySignatureB64 = "BOB_SPK_SIG",
+                    kyberPreKeyId = 9,
+                    kyberPreKeyB64 = "BOB_KYBER",
+                    kyberPreKeySignatureB64 = "BOB_KYBER_SIG",
+                    oneTimePreKeys = listOf(TelefamPreKeyDto(101, "OTPK_101"), TelefamPreKeyDto(102, "OTPK_102"))
+                )
+            )
+        )
+        val regResp = client.post("/api/v1/e2ee/keys/register") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(regEnv))
+        }
+        assertEquals(HttpStatusCode.OK, regResp.status)
+        val regDto = json.decodeFromString<TelefamRegisterE2eeKeysResponse>(
+            decryptClientEnvelope("/api/v1/e2ee/keys/register|response|$fpBob", json.decodeFromString(regResp.bodyAsText()))
+        )
+        assertTrue(regDto.registered)
+        assertEquals(2, regDto.remainingPreKeys)
+
+        // Alice fetches Bob's bundle -> pops OTPK_101 atomically
+        val bundleEnv = encryptClientEnvelope(
+            "/api/v1/e2ee/keys/bundle",
+            fpAlice,
+            nowMs,
+            json.encodeToString(TelefamFetchE2eeBundlePayload(alice.sessionToken, fpAlice, bob.userId))
+        )
+        val bundleResp = client.post("/api/v1/e2ee/keys/bundle") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(bundleEnv))
+        }
+        assertEquals(HttpStatusCode.OK, bundleResp.status)
+        val bundle = json.decodeFromString<TelefamE2eePreKeyBundleDto>(
+            decryptClientEnvelope("/api/v1/e2ee/keys/bundle|response|$fpAlice", json.decodeFromString(bundleResp.bodyAsText()))
+        )
+        assertEquals("BOB_ID_KEY", bundle.identityKeyB64)
+        assertEquals(101, bundle.oneTimePreKeyId)
+
+        // Bob saves & restores encrypted key backup (for reinstall/phone swap)
+        val saveBkpEnv = encryptClientEnvelope(
+            "/api/v1/e2ee/backup/save",
+            fpBob,
+            nowMs,
+            json.encodeToString(
+                TelefamSaveE2eeBackupPayload(
+                    sessionToken = bob.sessionToken,
+                    deviceFingerprintHash = fpBob,
+                    wrappedPayloadB64 = "WRAPPED_KEYS_CIPHER",
+                    nonceB64 = "NONCE12B",
+                    tagB64 = "TAG32B",
+                    saltB64 = "SALT16B",
+                    kdfIterations = 12000
+                )
+            )
+        )
+        assertEquals(
+            HttpStatusCode.OK,
+            client.post("/api/v1/e2ee/backup/save") {
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(saveBkpEnv))
+            }.status
+        )
+        val restBkpEnv = encryptClientEnvelope(
+            "/api/v1/e2ee/backup/restore",
+            fpBob,
+            nowMs,
+            json.encodeToString(TelefamRestoreE2eeBackupPayload(bob.sessionToken, fpBob))
+        )
+        val restBkpResp = client.post("/api/v1/e2ee/backup/restore") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(restBkpEnv))
+        }
+        val restored = json.decodeFromString<TelefamE2eeBackupDto>(
+            decryptClientEnvelope("/api/v1/e2ee/backup/restore|response|$fpBob", json.decodeFromString(restBkpResp.bodyAsText()))
+        )
+        assertTrue(restored.exists)
+        assertEquals("WRAPPED_KEYS_CIPHER", restored.wrappedPayloadB64)
+
+        // Bob connects to WebSocket and receives live message pushed when Alice sends
+        val wsClient = createClient {
+            install(ClientWebSockets)
+        }
+        wsClient.webSocket("/ws/v1/chat") {
+            send(Frame.Text(json.encodeToString(TelefamWsAuthHello(sessionToken = bob.sessionToken, deviceFingerprintHash = fpBob))))
+            val authOk = json.decodeFromString<TelefamWsServerEvent>((incoming.receive() as Frame.Text).readText())
+            assertEquals("AUTH_OK", authOk.eventType)
+
+            // Alice sends encrypted Signal message via REST
+            val sendMsgEnv = encryptClientEnvelope(
+                "/api/v1/chat/messages/send",
+                fpAlice,
+                nowMs,
+                json.encodeToString(
+                    TelefamSendChatMessagePayload(
+                        sessionToken = alice.sessionToken,
+                        deviceFingerprintHash = fpAlice,
+                        clientMessageId = "msg-uuid-1",
+                        recipientUserId = bob.userId,
+                        ciphertextType = 3,
+                        ciphertextB64 = "SIGNAL_CIPHER_1",
+                        contentKind = "TEXT"
+                    )
+                )
+            )
+            val sendResp = client.post("/api/v1/chat/messages/send") {
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(sendMsgEnv))
+            }
+            assertEquals(HttpStatusCode.OK, sendResp.status)
+
+            val wsEvent = json.decodeFromString<TelefamWsServerEvent>((incoming.receive() as Frame.Text).readText())
+            assertEquals("MESSAGE", wsEvent.eventType)
+            assertEquals("msg-uuid-1", wsEvent.message?.messageId)
+            assertEquals("SIGNAL_CIPHER_1", wsEvent.message?.ciphertextB64)
+        }
+
+        // Conversation list, disappearing messages TTL (24h), and sticker catalog search/pagination
+        val convsEnv = encryptClientEnvelope(
+            "/api/v1/chat/conversations/list",
+            fpBob,
+            nowMs,
+            json.encodeToString(TelefamListConversationsPayload(bob.sessionToken, fpBob))
+        )
+        val convs = json.decodeFromString<TelefamListConversationsResponse>(
+            decryptClientEnvelope(
+                "/api/v1/chat/conversations/list|response|$fpBob",
+                json.decodeFromString(
+                    client.post("/api/v1/chat/conversations/list") {
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(convsEnv))
+                    }.bodyAsText()
+                )
+            )
+        )
+        assertEquals(1, convs.items.size)
+        assertEquals(1, convs.items.first().unreadCount)
+
+        // Update disappearing messages to 24h & mute for 1h
+        val prefsEnv = encryptClientEnvelope(
+            "/api/v1/chat/preferences/update",
+            fpBob,
+            nowMs,
+            json.encodeToString(
+                TelefamUpdateChatPrefsPayload(
+                    sessionToken = bob.sessionToken,
+                    deviceFingerprintHash = fpBob,
+                    peerUserId = alice.userId,
+                    muteDurationSeconds = 3600L,
+                    disappearingTtlSeconds = 86400L
+                )
+            )
+        )
+        val prefsResp = json.decodeFromString<TelefamChatPrefsResponse>(
+            decryptClientEnvelope(
+                "/api/v1/chat/preferences/update|response|$fpBob",
+                json.decodeFromString(
+                    client.post("/api/v1/chat/preferences/update") {
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(prefsEnv))
+                    }.bodyAsText()
+                )
+            )
+        )
+        assertEquals(86400L, prefsResp.disappearingTtlSeconds)
+        assertTrue(prefsResp.mutedUntilEpochMs > nowMs)
+
+        // Query Stickers catalog with category + pagination + search
+        val stickersEnv = encryptClientEnvelope(
+            "/api/v1/stickers/catalog",
+            fpAlice,
+            nowMs,
+            json.encodeToString(TelefamStickerCatalogPayload(alice.sessionToken, fpAlice, category = "STICKER", query = "fox", limit = 10))
+        )
+        val stickersResp = json.decodeFromString<TelefamStickerCatalogResponse>(
+            decryptClientEnvelope(
+                "/api/v1/stickers/catalog|response|$fpAlice",
+                json.decodeFromString(
+                    client.post("/api/v1/stickers/catalog") {
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(stickersEnv))
+                    }.bodyAsText()
+                )
+            )
+        )
+        assertTrue(stickersResp.items.any { it.stickerId.contains("fox") && it.transparentBg && it.animated })
     }
 
     private fun encryptClientEnvelope(

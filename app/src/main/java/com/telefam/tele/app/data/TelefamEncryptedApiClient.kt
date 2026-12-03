@@ -106,6 +106,50 @@ interface TelefamAuthApi {
     suspend fun updateAppearanceSettings(
         request: TelefamUpdateAppearanceRequestDto
     ): TelefamResult<TelefamAppearanceSettingsDto>
+
+    suspend fun registerE2eeKeys(
+        request: TelefamRegisterE2eeKeysRequestDto
+    ): TelefamResult<TelefamRegisterE2eeKeysResponseDto>
+
+    suspend fun fetchE2eeBundle(
+        request: TelefamFetchE2eeBundleRequestDto
+    ): TelefamResult<TelefamE2eePreKeyBundleDto>
+
+    suspend fun saveE2eeBackup(
+        request: TelefamSaveE2eeBackupRequestDto
+    ): TelefamResult<TelefamE2eeBackupDto>
+
+    suspend fun restoreE2eeBackup(
+        request: TelefamRestoreE2eeBackupRequestDto
+    ): TelefamResult<TelefamE2eeBackupDto>
+
+    suspend fun listConversations(
+        request: TelefamListConversationsRequestDto
+    ): TelefamResult<TelefamListConversationsResponseDto>
+
+    suspend fun listMessages(
+        request: TelefamListMessagesRequestDto
+    ): TelefamResult<TelefamListMessagesResponseDto>
+
+    suspend fun sendChatMessage(
+        request: TelefamSendChatMessageRequestDto
+    ): TelefamResult<TelefamChatMessageWireDto>
+
+    suspend fun markChatReceipt(
+        request: TelefamChatReceiptRequestDto
+    ): TelefamResult<TelefamChatReceiptResponseDto>
+
+    suspend fun updateChatPreferences(
+        request: TelefamUpdateChatPrefsRequestDto
+    ): TelefamResult<TelefamChatPrefsResponseDto>
+
+    suspend fun listChatMediaHistory(
+        request: TelefamChatMediaHistoryRequestDto
+    ): TelefamResult<TelefamChatMediaHistoryResponseDto>
+
+    suspend fun queryStickerCatalog(
+        request: TelefamStickerCatalogRequestDto
+    ): TelefamResult<TelefamStickerCatalogResponseDto>
 }
 
 class TelefamEncryptedApiClient(
@@ -317,6 +361,147 @@ class TelefamEncryptedApiClient(
         responseClass = TelefamAppearanceSettingsDto::class.java,
         deviceFpHash = request.deviceFingerprintHash
     )
+
+    override suspend fun registerE2eeKeys(
+        request: TelefamRegisterE2eeKeysRequestDto
+    ): TelefamResult<TelefamRegisterE2eeKeysResponseDto> = executeEncryptedPost(
+        route = "/api/v1/e2ee/keys/register",
+        requestObj = request,
+        requestClass = TelefamRegisterE2eeKeysRequestDto::class.java,
+        responseClass = TelefamRegisterE2eeKeysResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun fetchE2eeBundle(
+        request: TelefamFetchE2eeBundleRequestDto
+    ): TelefamResult<TelefamE2eePreKeyBundleDto> = executeEncryptedPost(
+        route = "/api/v1/e2ee/keys/bundle",
+        requestObj = request,
+        requestClass = TelefamFetchE2eeBundleRequestDto::class.java,
+        responseClass = TelefamE2eePreKeyBundleDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun saveE2eeBackup(
+        request: TelefamSaveE2eeBackupRequestDto
+    ): TelefamResult<TelefamE2eeBackupDto> = executeEncryptedPost(
+        route = "/api/v1/e2ee/backup/save",
+        requestObj = request,
+        requestClass = TelefamSaveE2eeBackupRequestDto::class.java,
+        responseClass = TelefamE2eeBackupDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun restoreE2eeBackup(
+        request: TelefamRestoreE2eeBackupRequestDto
+    ): TelefamResult<TelefamE2eeBackupDto> = executeEncryptedPost(
+        route = "/api/v1/e2ee/backup/restore",
+        requestObj = request,
+        requestClass = TelefamRestoreE2eeBackupRequestDto::class.java,
+        responseClass = TelefamE2eeBackupDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun listConversations(
+        request: TelefamListConversationsRequestDto
+    ): TelefamResult<TelefamListConversationsResponseDto> = executeEncryptedPost(
+        route = "/api/v1/chat/conversations/list",
+        requestObj = request,
+        requestClass = TelefamListConversationsRequestDto::class.java,
+        responseClass = TelefamListConversationsResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun listMessages(
+        request: TelefamListMessagesRequestDto
+    ): TelefamResult<TelefamListMessagesResponseDto> = executeEncryptedPost(
+        route = "/api/v1/chat/messages/list",
+        requestObj = request,
+        requestClass = TelefamListMessagesRequestDto::class.java,
+        responseClass = TelefamListMessagesResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun sendChatMessage(
+        request: TelefamSendChatMessageRequestDto
+    ): TelefamResult<TelefamChatMessageWireDto> = executeEncryptedPost(
+        route = "/api/v1/chat/messages/send",
+        requestObj = request,
+        requestClass = TelefamSendChatMessageRequestDto::class.java,
+        responseClass = TelefamChatMessageWireDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun markChatReceipt(
+        request: TelefamChatReceiptRequestDto
+    ): TelefamResult<TelefamChatReceiptResponseDto> = executeEncryptedPost(
+        route = "/api/v1/chat/messages/receipt",
+        requestObj = request,
+        requestClass = TelefamChatReceiptRequestDto::class.java,
+        responseClass = TelefamChatReceiptResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun updateChatPreferences(
+        request: TelefamUpdateChatPrefsRequestDto
+    ): TelefamResult<TelefamChatPrefsResponseDto> = executeEncryptedPost(
+        route = "/api/v1/chat/preferences/update",
+        requestObj = request,
+        requestClass = TelefamUpdateChatPrefsRequestDto::class.java,
+        responseClass = TelefamChatPrefsResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun listChatMediaHistory(
+        request: TelefamChatMediaHistoryRequestDto
+    ): TelefamResult<TelefamChatMediaHistoryResponseDto> = executeEncryptedPost(
+        route = "/api/v1/chat/history/media",
+        requestObj = request,
+        requestClass = TelefamChatMediaHistoryRequestDto::class.java,
+        responseClass = TelefamChatMediaHistoryResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun queryStickerCatalog(
+        request: TelefamStickerCatalogRequestDto
+    ): TelefamResult<TelefamStickerCatalogResponseDto> = executeEncryptedPost(
+        route = "/api/v1/stickers/catalog",
+        requestObj = request,
+        requestClass = TelefamStickerCatalogRequestDto::class.java,
+        responseClass = TelefamStickerCatalogResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    fun sharedOkHttpClient(): OkHttpClient = okHttp
+
+    fun buildWebSocketUrl(): String? {
+        val raw = baseUrlProvider().trim().trimEnd('/')
+        if (raw.isBlank() || raw.startsWith("YOUR_")) return null
+        val wsBase = when {
+            raw.startsWith("https://", ignoreCase = true) -> "wss://" + raw.removePrefix("https://")
+            raw.startsWith("http://", ignoreCase = true) -> "ws://" + raw.removePrefix("http://")
+            raw.startsWith("wss://", ignoreCase = true) || raw.startsWith("ws://", ignoreCase = true) -> raw
+            else -> return null
+        }
+        return "$wsBase/ws/v1/chat"
+    }
+
+    suspend fun downloadStickerAsset(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+            return@withContext null
+        }
+        if (!TelefamErrorMapper.isNetworkAvailable(context)) return@withContext null
+        runCatching {
+            val req = Request.Builder().url(cleanUrl).get().build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                if (bytes.isEmpty() || bytes.size > 1_200_000) return@use null
+                bytes
+            }
+        }.getOrNull()
+    }
 
     override suspend fun logout(
         sessionToken: String,

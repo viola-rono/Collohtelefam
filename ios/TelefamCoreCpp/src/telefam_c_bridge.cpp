@@ -92,4 +92,35 @@ void telefam_free_envelope(TelefamCEnvelope env) {
     std::free(env.tag_b64);
 }
 
+int32_t telefam_derive_backup_wrapping_key(
+    const char* secret,
+    const uint8_t* salt,
+    size_t salt_len,
+    uint32_t iterations,
+    uint8_t out_key_32[32]
+) {
+    if (!out_key_32) return 0;
+    std::vector<uint8_t> salt_vec(salt ? salt : nullptr, salt ? salt + salt_len : nullptr);
+    auto key = telefam::core::derive_backup_wrapping_key(
+        secret ? secret : "",
+        salt_vec,
+        iterations
+    );
+    std::memcpy(out_key_32, key.data(), 32);
+    return 1;
+}
+
+char* telefam_format_safety_number_blocks(const char* digits60) {
+    auto formatted = telefam::core::format_safety_number_blocks(digits60 ? digits60 : "");
+    return dup_cstr(formatted);
+}
+
+char* telefam_compute_sticker_cache_digest(const char* sticker_id, const char* media_url) {
+    auto digest = telefam::core::compute_sticker_cache_digest(
+        sticker_id ? sticker_id : "",
+        media_url ? media_url : ""
+    );
+    return dup_cstr(digest);
+}
+
 }

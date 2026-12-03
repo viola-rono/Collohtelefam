@@ -129,6 +129,7 @@ fun TelefamUserProfileScreen(
     onSubmitReport: (reasonCode: String, details: String) -> Unit,
     onShowMessage: (String) -> Unit,
     onComingSoon: () -> Unit,
+    onMessageClick: () -> Unit = onComingSoon,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTelefamColors.current
@@ -290,7 +291,7 @@ fun TelefamUserProfileScreen(
                         )
 
                         Surface(
-                            onClick = onComingSoon,
+                            onClick = onMessageClick,
                             shape = RoundedCornerShape(23.dp),
                             color = colors.cardBackground,
                             border = BorderStroke(1.dp, colors.dividerColor),
@@ -997,7 +998,7 @@ private fun UserNicknameDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TelefamReportUserSheet(
+internal fun TelefamReportUserSheet(
     onDismiss: () -> Unit,
     onSubmit: (reasonCode: String, details: String) -> Unit
 ) {

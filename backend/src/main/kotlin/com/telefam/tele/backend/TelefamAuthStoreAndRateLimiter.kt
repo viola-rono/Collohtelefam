@@ -95,6 +95,14 @@ class TelefamAuthStoreAndRateLimiter(
     private val profileMutationLock = ReentrantLock()
     private val socialMutationLock = ReentrantLock()
     private val settingsMutationLock = ReentrantLock()
+    private val e2eeLock = ReentrantLock()
+    private val chatLock = ReentrantLock()
+    private val e2eeBundlesMap = ConcurrentHashMap<String, StoredE2eeBundle>()
+    private val e2eePreKeysMap = ConcurrentHashMap<String, MutableList<TelefamPreKeyDto>>()
+    private val e2eeBackupsMap = ConcurrentHashMap<String, StoredE2eeBackup>()
+    private val conversationsMap = ConcurrentHashMap<String, StoredConversation>()
+    private val messagesByConversation = ConcurrentHashMap<String, MutableList<StoredChatMessage>>()
+    private val userPresenceMap = ConcurrentHashMap<String, MutablePresenceState>()
 
     private data class StoredReport(
         val reportId: String,
@@ -104,6 +112,63 @@ class TelefamAuthStoreAndRateLimiter(
         val detailsEnc: String,
         val riskScore: Int,
         val createdAtMs: Long
+    )
+
+    private data class StoredE2eeBundle(
+        val userId: String,
+        val registrationId: Int,
+        val deviceId: Int,
+        val identityKeyB64: String,
+        val signedPreKeyId: Int,
+        val signedPreKeyB64: String,
+        val signedPreKeySignatureB64: String,
+        val kyberPreKeyId: Int,
+        val kyberPreKeyB64: String,
+        val kyberPreKeySignatureB64: String,
+        val updatedAtMs: Long
+    )
+
+    private data class StoredE2eeBackup(
+        val userId: String,
+        val wrappedPayloadB64: String,
+        val nonceB64: String,
+        val tagB64: String,
+        val saltB64: String,
+        val kdfIterations: Int,
+        val keyVersion: Long,
+        val updatedAtMs: Long
+    )
+
+    private data class StoredConversation(
+        val conversationId: String,
+        val userAId: String,
+        val userBId: String,
+        var lastMessageAtMs: Long = 0L,
+        var muteAProtectedUntilMs: Long = 0L,
+        var muteBProtectedUntilMs: Long = 0L,
+        var disappearingTtlSeconds: Long = 0L
+    )
+
+    private data class StoredChatMessage(
+        val messageId: String,
+        val conversationId: String,
+        val senderId: String,
+        val recipientId: String,
+        val ciphertextType: Int,
+        val ciphertextB64: String,
+        val senderDeviceId: Int,
+        val replyToMessageId: String?,
+        val contentKind: String,
+        val disappearingTtlSeconds: Long,
+        val expiresAtMs: Long?,
+        var deliveredAtMs: Long?,
+        var readAtMs: Long?,
+        val createdAtMs: Long
+    )
+
+    private data class MutablePresenceState(
+        var onlineConnections: Int = 0,
+        var lastSeenMs: Long = 0L
     )
 
     private data class MutableCooldownState(
@@ -1378,5 +1443,555 @@ class TelefamAuthStoreAndRateLimiter(
         val prefix = phoneE164.take(4)
         val suffix = phoneE164.takeLast(3)
         return "$prefix **** $suffix"
+    }
+
+    // ==================== E2EE (libsignal) & Chat Operations ====================
+
+    fun canonicalConversationId(userOne: String, userTwo: String): String {
+        return if (userOne <= userTwo) "$userOne::$userTwo" else "$userTwo::$userOne"
+    }
+
+    fun markUserOnline(userId: String, online: Boolean) {
+        val now = clockMs()
+        val state = userPresenceMap.computeIfAbsent(userId) { MutablePresenceState(0, now) }
+        synchronized(state) {
+            if (online) {
+                state.onlineConnections += 1
+            } else {
+                state.onlineConnections = maxOf(0, state.onlineConnections - 1)
+                state.lastSeenMs = now
+            }
+        }
+    }
+
+    fun visiblePresenceForViewer(viewerUserId: String, targetUserId: String): Pair<Boolean, Long?> {
+        if (isEitherBlocked(viewerUserId, targetUserId)) return false to null
+        val targetPrivacy = getPrivacySettings(targetUserId)
+        val viewerPrivacy = getPrivacySettings(viewerUserId)
+        if (targetPrivacy.onlineIndicators == "NOBODY" || viewerPrivacy.onlineIndicators == "NOBODY") {
+            return false to null
+        }
+        val state = userPresenceMap[targetUserId] ?: return false to profilesByUserId[targetUserId]?.updatedAtMs
+        return synchronized(state) {
+            (state.onlineConnections > 0) to (if (state.onlineConnections > 0) null else state.lastSeenMs)
+        }
+    }
+
+    fun canTransmitTypingIndicator(senderUserId: String, recipientUserId: String): Boolean {
+        if (isEitherBlocked(senderUserId, recipientUserId)) return false
+        val senderPriv = getPrivacySettings(senderUserId)
+        val recipientPriv = getPrivacySettings(recipientUserId)
+        return senderPriv.typingIndicators == "ANYONE" && recipientPriv.typingIndicators == "ANYONE"
+    }
+
+    fun registerE2eeKeys(
+        userId: String,
+        payload: TelefamRegisterE2eeKeysPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamRegisterE2eeKeysResponse? {
+        if (!profilesByUserId.containsKey(userId)) return null
+        if (payload.identityKeyB64.isBlank() ||
+            payload.signedPreKeyB64.isBlank() ||
+            payload.signedPreKeySignatureB64.isBlank()
+        ) {
+            return null
+        }
+        val now = clockMs()
+        return e2eeLock.withLock {
+            e2eeBundlesMap[userId] = StoredE2eeBundle(
+                userId = userId,
+                registrationId = payload.registrationId,
+                deviceId = payload.deviceId.coerceAtLeast(1),
+                identityKeyB64 = payload.identityKeyB64,
+                signedPreKeyId = payload.signedPreKeyId,
+                signedPreKeyB64 = payload.signedPreKeyB64,
+                signedPreKeySignatureB64 = payload.signedPreKeySignatureB64,
+                kyberPreKeyId = payload.kyberPreKeyId,
+                kyberPreKeyB64 = payload.kyberPreKeyB64,
+                kyberPreKeySignatureB64 = payload.kyberPreKeySignatureB64,
+                updatedAtMs = now
+            )
+            val preKeys = e2eePreKeysMap.computeIfAbsent(userId) { mutableListOf() }
+            if (payload.oneTimePreKeys.isNotEmpty()) {
+                val existingIds = preKeys.map { it.keyId }.toMutableSet()
+                payload.oneTimePreKeys.take(100).forEach { pk ->
+                    if (pk.publicKeyB64.isNotBlank() && existingIds.add(pk.keyId)) {
+                        preKeys.add(pk)
+                    }
+                }
+            }
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "E2EE_KEYS_REGISTERED",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore,
+                    detail = "preKeys=${preKeys.size}"
+                )
+            )
+            TelefamRegisterE2eeKeysResponse(
+                registered = true,
+                remainingPreKeys = preKeys.size,
+                updatedAtEpochMs = now
+            )
+        }
+    }
+
+    fun fetchE2eeBundle(
+        viewerUserId: String,
+        targetUserId: String,
+        fp: TelefamFingerprintAssessment
+    ): TelefamE2eePreKeyBundleDto? {
+        if (targetUserId.isBlank() || isEitherBlocked(viewerUserId, targetUserId)) return null
+        return e2eeLock.withLock {
+            val bundle = e2eeBundlesMap[targetUserId] ?: return@withLock null
+            val preKeys = e2eePreKeysMap[targetUserId]
+            val popped = if (!preKeys.isNullOrEmpty()) preKeys.removeAt(0) else null
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = viewerUserId,
+                    action = "E2EE_BUNDLE_FETCHED",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore,
+                    detail = "target=$targetUserId,otpk=${popped != null}"
+                )
+            )
+            TelefamE2eePreKeyBundleDto(
+                userId = bundle.userId,
+                registrationId = bundle.registrationId,
+                deviceId = bundle.deviceId,
+                identityKeyB64 = bundle.identityKeyB64,
+                signedPreKeyId = bundle.signedPreKeyId,
+                signedPreKeyB64 = bundle.signedPreKeyB64,
+                signedPreKeySignatureB64 = bundle.signedPreKeySignatureB64,
+                kyberPreKeyId = bundle.kyberPreKeyId,
+                kyberPreKeyB64 = bundle.kyberPreKeyB64,
+                kyberPreKeySignatureB64 = bundle.kyberPreKeySignatureB64,
+                oneTimePreKeyId = popped?.keyId,
+                oneTimePreKeyB64 = popped?.publicKeyB64
+            )
+        }
+    }
+
+    fun saveE2eeBackup(
+        userId: String,
+        payload: TelefamSaveE2eeBackupPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamE2eeBackupDto? {
+        if (!profilesByUserId.containsKey(userId)) return null
+        if (payload.wrappedPayloadB64.isBlank() || payload.nonceB64.isBlank() ||
+            payload.tagB64.isBlank() || payload.saltB64.isBlank()
+        ) {
+            return null
+        }
+        val now = clockMs()
+        return e2eeLock.withLock {
+            val nextVersion = (e2eeBackupsMap[userId]?.keyVersion ?: 0L) + 1L
+            val stored = StoredE2eeBackup(
+                userId = userId,
+                wrappedPayloadB64 = payload.wrappedPayloadB64,
+                nonceB64 = payload.nonceB64,
+                tagB64 = payload.tagB64,
+                saltB64 = payload.saltB64,
+                kdfIterations = payload.kdfIterations.coerceIn(1000, 100_000),
+                keyVersion = nextVersion,
+                updatedAtMs = now
+            )
+            e2eeBackupsMap[userId] = stored
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "E2EE_BACKUP_SAVED",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore
+                )
+            )
+            TelefamE2eeBackupDto(
+                exists = true,
+                wrappedPayloadB64 = stored.wrappedPayloadB64,
+                nonceB64 = stored.nonceB64,
+                tagB64 = stored.tagB64,
+                saltB64 = stored.saltB64,
+                kdfIterations = stored.kdfIterations,
+                keyVersion = stored.keyVersion,
+                updatedAtEpochMs = stored.updatedAtMs
+            )
+        }
+    }
+
+    fun restoreE2eeBackup(
+        userId: String,
+        fp: TelefamFingerprintAssessment
+    ): TelefamE2eeBackupDto {
+        val stored = e2eeBackupsMap[userId] ?: return TelefamE2eeBackupDto(exists = false)
+        auditSink.record(
+            TelefamAuditRecord(
+                userId = userId,
+                action = "E2EE_BACKUP_RESTORED",
+                outcome = "SUCCESS",
+                deviceFpHash = fp.deviceFpHash,
+                ipFpHash = fp.ipHash,
+                riskScore = fp.riskScore
+            )
+        )
+        return TelefamE2eeBackupDto(
+            exists = true,
+            wrappedPayloadB64 = stored.wrappedPayloadB64,
+            nonceB64 = stored.nonceB64,
+            tagB64 = stored.tagB64,
+            saltB64 = stored.saltB64,
+            kdfIterations = stored.kdfIterations,
+            keyVersion = stored.keyVersion,
+            updatedAtEpochMs = stored.updatedAtMs
+        )
+    }
+
+    sealed class SendChatResult {
+        data class Success(val message: TelefamChatMessageWireDto, val recipientMuted: Boolean) : SendChatResult()
+        data class Rejected(val code: String) : SendChatResult()
+    }
+
+    fun sendEncryptedChatMessage(
+        senderUserId: String,
+        payload: TelefamSendChatMessagePayload,
+        fp: TelefamFingerprintAssessment
+    ): SendChatResult {
+        val recipientId = payload.recipientUserId.trim()
+        if (recipientId.isBlank() || senderUserId == recipientId) {
+            return SendChatResult.Rejected("INVALID_TARGET")
+        }
+        if (!profilesByUserId.containsKey(recipientId) || !profilesByUserId.containsKey(senderUserId)) {
+            return SendChatResult.Rejected("USER_NOT_FOUND")
+        }
+        if (isEitherBlocked(senderUserId, recipientId)) {
+            return SendChatResult.Rejected("BLOCKED")
+        }
+        if (payload.ciphertextB64.isBlank() || payload.ciphertextB64.length > 65536) {
+            return SendChatResult.Rejected("INVALID_CIPHERTEXT")
+        }
+        val recipientPrivacy = getPrivacySettings(recipientId)
+        val isFollowingOrFriends = followingMap[recipientId]?.contains(senderUserId) == true ||
+            followingMap[senderUserId]?.contains(recipientId) == true
+        if (!recipientPrivacy.messageRequest && !isFollowingOrFriends) {
+            // If recipient disabled message requests from non-contacts, allow if a conversation already exists
+            val existingConv = conversationsMap[canonicalConversationId(senderUserId, recipientId)]
+            if (existingConv == null) {
+                return SendChatResult.Rejected("MESSAGE_REQUEST_DISABLED")
+            }
+        }
+
+        val now = clockMs()
+        val convId = canonicalConversationId(senderUserId, recipientId)
+        val userA = minOf(senderUserId, recipientId)
+        val userB = maxOf(senderUserId, recipientId)
+        val msgId = payload.clientMessageId.trim().take(96).ifBlank { UUID.randomUUID().toString() }
+        val cleanKind = TelefamProfileSanitizer.sanitizeContentKind(payload.contentKind)
+
+        return chatLock.withLock {
+            val conv = conversationsMap.computeIfAbsent(convId) {
+                StoredConversation(
+                    conversationId = convId,
+                    userAId = userA,
+                    userBId = userB,
+                    lastMessageAtMs = now
+                )
+            }
+            val list = messagesByConversation.computeIfAbsent(convId) { mutableListOf() }
+            val duplicate = list.firstOrNull { it.messageId == msgId }
+            if (duplicate != null) {
+                return@withLock SendChatResult.Success(toWireMessage(duplicate), false)
+            }
+
+            val ttl = conv.disappearingTtlSeconds
+            val expiresAt = if (ttl > 0L) now + ttl * 1000L else null
+            val recipientOnline = userPresenceMap[recipientId]?.let { synchronized(it) { it.onlineConnections > 0 } } ?: false
+
+            val stored = StoredChatMessage(
+                messageId = msgId,
+                conversationId = convId,
+                senderId = senderUserId,
+                recipientId = recipientId,
+                ciphertextType = payload.ciphertextType,
+                ciphertextB64 = payload.ciphertextB64,
+                senderDeviceId = payload.senderDeviceId.coerceAtLeast(1),
+                replyToMessageId = payload.replyToMessageId?.trim()?.take(96)?.ifBlank { null },
+                contentKind = cleanKind,
+                disappearingTtlSeconds = ttl,
+                expiresAtMs = expiresAt,
+                deliveredAtMs = if (recipientOnline) now else null,
+                readAtMs = null,
+                createdAtMs = now
+            )
+            list.add(stored)
+            conv.lastMessageAtMs = now
+
+            val recipientMuteUntil = if (recipientId == conv.userAId) conv.muteAProtectedUntilMs else conv.muteBProtectedUntilMs
+            val recipientMuted = recipientMuteUntil > now
+
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = senderUserId,
+                    action = "CHAT_MESSAGE_SENT",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore,
+                    detail = "kind=$cleanKind"
+                )
+            )
+            SendChatResult.Success(toWireMessage(stored), recipientMuted)
+        }
+    }
+
+    fun listConversationsForUser(
+        viewerUserId: String,
+        cursor: String?,
+        limit: Int
+    ): TelefamListConversationsResponse {
+        val now = clockMs()
+        val safeLimit = limit.coerceIn(1, 50)
+        val offset = cursor?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+
+        val summaries = chatLock.withLock {
+            purgeExpiredMessagesLocked(now)
+            conversationsMap.values
+                .filter { it.userAId == viewerUserId || it.userBId == viewerUserId }
+                .mapNotNull { conv ->
+                    val peerId = if (conv.userAId == viewerUserId) conv.userBId else conv.userAId
+                    if (isEitherBlocked(viewerUserId, peerId)) return@mapNotNull null
+                    val peerProfileObj = profilesByUserId[peerId] ?: return@mapNotNull null
+                    val msgs = messagesByConversation[conv.conversationId].orEmpty()
+                    val lastMsg = msgs.lastOrNull()
+                    val unread = msgs.count { it.recipientId == viewerUserId && it.readAtMs == null }
+                    val mutedUntil = if (viewerUserId == conv.userAId) conv.muteAProtectedUntilMs else conv.muteBProtectedUntilMs
+                    val (online, lastSeen) = visiblePresenceForViewer(viewerUserId, peerId)
+                    TelefamConversationSummaryDto(
+                        conversationId = conv.conversationId,
+                        peerProfile = toContactSummary(viewerUserId, peerProfileObj),
+                        peerOnline = online,
+                        peerLastSeenEpochMs = lastSeen,
+                        unreadCount = unread,
+                        mutedUntilEpochMs = if (mutedUntil > now) mutedUntil else 0L,
+                        disappearingTtlSeconds = conv.disappearingTtlSeconds,
+                        lastMessage = lastMsg?.let { toWireMessage(it) },
+                        peerJoinedNotice = lastMsg == null,
+                        updatedAtEpochMs = maxOf(conv.lastMessageAtMs, peerProfileObj.updatedAtMs)
+                    )
+                }
+                .sortedByDescending { it.updatedAtEpochMs }
+        }
+
+        val page = if (offset >= summaries.size) {
+            emptyList()
+        } else {
+            summaries.subList(offset, minOf(offset + safeLimit, summaries.size))
+        }
+        val nextOffset = offset + page.size
+        val hasMore = nextOffset < summaries.size
+        return TelefamListConversationsResponse(
+            items = page,
+            nextCursor = if (hasMore) nextOffset.toString() else null,
+            hasMore = hasMore
+        )
+    }
+
+    fun listMessagesForConversation(
+        viewerUserId: String,
+        peerUserId: String,
+        afterEpochMs: Long,
+        limit: Int
+    ): TelefamListMessagesResponse? {
+        if (peerUserId.isBlank() || viewerUserId == peerUserId) return null
+        val peerProfileObj = profilesByUserId[peerUserId] ?: return null
+        if (isEitherBlocked(viewerUserId, peerUserId)) return null
+        val now = clockMs()
+        val convId = canonicalConversationId(viewerUserId, peerUserId)
+        val safeLimit = limit.coerceIn(1, 150)
+
+        return chatLock.withLock {
+            purgeExpiredMessagesLocked(now)
+            val conv = conversationsMap[convId]
+            val allMsgs = messagesByConversation[convId].orEmpty()
+            // Mark any incoming messages without delivered timestamp as delivered now
+            allMsgs.forEach { m ->
+                if (m.recipientId == viewerUserId && m.deliveredAtMs == null) {
+                    m.deliveredAtMs = now
+                }
+            }
+            val filtered = allMsgs.filter { it.createdAtMs > afterEpochMs }.takeLast(safeLimit)
+            val mutedUntil = conv?.let {
+                if (viewerUserId == it.userAId) it.muteAProtectedUntilMs else it.muteBProtectedUntilMs
+            } ?: 0L
+            val (online, lastSeen) = visiblePresenceForViewer(viewerUserId, peerUserId)
+
+            TelefamListMessagesResponse(
+                conversationId = convId,
+                peerProfile = toContactSummary(viewerUserId, peerProfileObj),
+                peerOnline = online,
+                peerLastSeenEpochMs = lastSeen,
+                mutedUntilEpochMs = if (mutedUntil > now) mutedUntil else 0L,
+                disappearingTtlSeconds = conv?.disappearingTtlSeconds ?: 0L,
+                messages = filtered.map { toWireMessage(it) }
+            )
+        }
+    }
+
+    fun markMessageReceipts(
+        viewerUserId: String,
+        peerUserId: String,
+        messageIds: List<String>,
+        receiptTypeRaw: String
+    ): TelefamChatReceiptResponse {
+        val now = clockMs()
+        val convId = canonicalConversationId(viewerUserId, peerUserId)
+        val normalizedType = if (receiptTypeRaw.trim().uppercase() == "READ") "READ" else "DELIVERED"
+        val viewerPrivacy = getPrivacySettings(viewerUserId)
+        val peerPrivacy = getPrivacySettings(peerUserId)
+        val allowReadReceipt = viewerPrivacy.readReceipt && peerPrivacy.readReceipt
+
+        var updated = 0
+        chatLock.withLock {
+            val msgs = messagesByConversation[convId].orEmpty()
+            val targetSet = messageIds.toSet()
+            msgs.forEach { msg ->
+                if (msg.recipientId == viewerUserId && (targetSet.isEmpty() || msg.messageId in targetSet)) {
+                    if (msg.deliveredAtMs == null) {
+                        msg.deliveredAtMs = now
+                        updated += 1
+                    }
+                    if (normalizedType == "READ" && allowReadReceipt && msg.readAtMs == null) {
+                        msg.readAtMs = now
+                        updated += 1
+                    }
+                }
+            }
+        }
+        return TelefamChatReceiptResponse(
+            updatedCount = updated,
+            receiptType = if (normalizedType == "READ" && allowReadReceipt) "READ" else "DELIVERED",
+            timestampEpochMs = now
+        )
+    }
+
+    fun updateConversationPreferences(
+        viewerUserId: String,
+        payload: TelefamUpdateChatPrefsPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamChatPrefsResponse? {
+        val peerId = payload.peerUserId.trim()
+        if (peerId.isBlank() || viewerUserId == peerId || !profilesByUserId.containsKey(peerId)) return null
+        if (isEitherBlocked(viewerUserId, peerId)) return null
+
+        val validatedTtl = payload.disappearingTtlSeconds?.let { TelefamProfileSanitizer.sanitizeDisappearingTtl(it) }
+        if (payload.disappearingTtlSeconds != null && validatedTtl == null) {
+            return null
+        }
+
+        val now = clockMs()
+        val convId = canonicalConversationId(viewerUserId, peerId)
+        val userA = minOf(viewerUserId, peerId)
+        val userB = maxOf(viewerUserId, peerId)
+
+        return chatLock.withLock {
+            val conv = conversationsMap.computeIfAbsent(convId) {
+                StoredConversation(
+                    conversationId = convId,
+                    userAId = userA,
+                    userBId = userB,
+                    lastMessageAtMs = now
+                )
+            }
+            payload.muteDurationSeconds?.let { sec ->
+                val until = when {
+                    sec <= 0L -> 0L
+                    sec >= 315_360_000L -> now + 315_360_000_000L
+                    else -> now + sec * 1000L
+                }
+                if (viewerUserId == conv.userAId) {
+                    conv.muteAProtectedUntilMs = until
+                } else {
+                    conv.muteBProtectedUntilMs = until
+                }
+            }
+            validatedTtl?.let { conv.disappearingTtlSeconds = it }
+
+            val activeMuteUntil = if (viewerUserId == conv.userAId) conv.muteAProtectedUntilMs else conv.muteBProtectedUntilMs
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = viewerUserId,
+                    action = "CHAT_PREFS_UPDATED",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore
+                )
+            )
+            TelefamChatPrefsResponse(
+                conversationId = convId,
+                mutedUntilEpochMs = if (activeMuteUntil > now) activeMuteUntil else 0L,
+                disappearingTtlSeconds = conv.disappearingTtlSeconds
+            )
+        }
+    }
+
+    fun listChatMediaHistory(
+        viewerUserId: String,
+        peerUserId: String,
+        filterKindRaw: String
+    ): TelefamChatMediaHistoryResponse? {
+        if (peerUserId.isBlank() || viewerUserId == peerUserId || !profilesByUserId.containsKey(peerUserId)) return null
+        if (isEitherBlocked(viewerUserId, peerUserId)) return null
+        val convId = canonicalConversationId(viewerUserId, peerUserId)
+        val now = clockMs()
+        val normalizedFilter = filterKindRaw.trim().uppercase()
+
+        return chatLock.withLock {
+            purgeExpiredMessagesLocked(now)
+            val msgs = messagesByConversation[convId].orEmpty()
+                .filter { msg ->
+                    when (normalizedFilter) {
+                        "MEDIA" -> msg.contentKind in setOf("MEDIA", "STICKER", "GIF", "CLIP")
+                        "LINKS" -> msg.contentKind == "LINK"
+                        "DOCS" -> msg.contentKind == "DOC"
+                        else -> msg.contentKind != "TEXT"
+                    }
+                }
+                .map { toWireMessage(it) }
+            TelefamChatMediaHistoryResponse(
+                conversationId = convId,
+                messages = msgs
+            )
+        }
+    }
+
+    private fun purgeExpiredMessagesLocked(now: Long) {
+        messagesByConversation.values.forEach { list ->
+            list.removeAll { it.expiresAtMs != null && now >= it.expiresAtMs }
+        }
+    }
+
+    private fun toWireMessage(m: StoredChatMessage): TelefamChatMessageWireDto {
+        return TelefamChatMessageWireDto(
+            messageId = m.messageId,
+            conversationId = m.conversationId,
+            senderId = m.senderId,
+            recipientId = m.recipientId,
+            ciphertextType = m.ciphertextType,
+            ciphertextB64 = m.ciphertextB64,
+            senderDeviceId = m.senderDeviceId,
+            replyToMessageId = m.replyToMessageId,
+            contentKind = m.contentKind,
+            disappearingTtlSeconds = m.disappearingTtlSeconds,
+            expiresAtEpochMs = m.expiresAtMs,
+            deliveredAtEpochMs = m.deliveredAtMs,
+            readAtEpochMs = m.readAtMs,
+            createdAtEpochMs = m.createdAtMs
+        )
     }
 }

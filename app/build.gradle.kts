@@ -43,7 +43,6 @@ android {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storeType = "JKS"
       storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
@@ -81,18 +80,6 @@ android {
     compose = true
     buildConfig = true
   }
-  splits {
-    abi {
-      isEnable = project.findProperty("telefamAbiSplits") == "true"
-      reset()
-      include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-      isUniversalApk = false
-    }
-  }
-  packaging {
-    jniLibs { excludes += "**/libsignal_jni_testing.so" }
-    resources { excludes += setOf("**/libsignal_jni_*.dylib", "**/signal_jni_*.dll") }
-  }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false
@@ -109,7 +96,7 @@ secrets {
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 dependencies {
-  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+  coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)

@@ -35,12 +35,38 @@ import com.telefam.tele.app.data.TelefamUpdateProfileRequestDto
 import com.telefam.tele.app.data.TelefamUploadMediaRequestDto
 import com.telefam.tele.app.data.TelefamUserProfileDto
 import com.telefam.tele.app.data.TelefamViewUserProfileRequestDto
+import com.telefam.tele.app.data.TelefamChatMediaHistoryRequestDto
+import com.telefam.tele.app.data.TelefamChatMediaHistoryResponseDto
+import com.telefam.tele.app.data.TelefamChatMessageWireDto
+import com.telefam.tele.app.data.TelefamChatPrefsResponseDto
+import com.telefam.tele.app.data.TelefamChatReceiptRequestDto
+import com.telefam.tele.app.data.TelefamChatReceiptResponseDto
+import com.telefam.tele.app.data.TelefamE2eeBackupDto
+import com.telefam.tele.app.data.TelefamE2eePreKeyBundleDto
+import com.telefam.tele.app.data.TelefamFetchE2eeBundleRequestDto
+import com.telefam.tele.app.data.TelefamListConversationsRequestDto
+import com.telefam.tele.app.data.TelefamListConversationsResponseDto
+import com.telefam.tele.app.data.TelefamListMessagesRequestDto
+import com.telefam.tele.app.data.TelefamListMessagesResponseDto
+import com.telefam.tele.app.data.TelefamRegisterE2eeKeysRequestDto
+import com.telefam.tele.app.data.TelefamRegisterE2eeKeysResponseDto
+import com.telefam.tele.app.data.TelefamRestoreE2eeBackupRequestDto
+import com.telefam.tele.app.data.TelefamSaveE2eeBackupRequestDto
+import com.telefam.tele.app.data.TelefamSendChatMessageRequestDto
+import com.telefam.tele.app.data.TelefamStickerCatalogRequestDto
+import com.telefam.tele.app.data.TelefamStickerCatalogResponseDto
+import com.telefam.tele.app.data.TelefamUpdateChatPrefsRequestDto
 import com.telefam.tele.app.data.local.TelefamCachedContactEntity
+import com.telefam.tele.app.data.local.TelefamCachedStickerEntity
+import com.telefam.tele.app.data.local.TelefamChatConversationEntity
+import com.telefam.tele.app.data.local.TelefamChatMessageEntity
+import com.telefam.tele.app.data.local.TelefamE2eeStateEntity
 import com.telefam.tele.app.data.local.TelefamEncryptedMediaCache
 import com.telefam.tele.app.data.local.TelefamPendingSyncEntity
 import com.telefam.tele.app.data.local.TelefamProfileDao
 import com.telefam.tele.app.data.local.TelefamProfileEntity
 import com.telefam.tele.app.data.local.TelefamUserSettingsEntity
+import com.telefam.tele.app.data.local.TelefamVerifiedSafetyEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -99,6 +125,11 @@ class TelefamProfileAndSyncTest {
         private val pendingOps = MutableStateFlow<Map<String, TelefamPendingSyncEntity>>(emptyMap())
         private val contacts = MutableStateFlow<Map<Pair<String, String>, TelefamCachedContactEntity>>(emptyMap())
         private val settings = MutableStateFlow<Map<String, TelefamUserSettingsEntity>>(emptyMap())
+        private val e2eeStates = MutableStateFlow<Map<String, TelefamE2eeStateEntity>>(emptyMap())
+        private val conversations = MutableStateFlow<Map<Pair<String, String>, TelefamChatConversationEntity>>(emptyMap())
+        private val messages = MutableStateFlow<Map<Pair<String, String>, TelefamChatMessageEntity>>(emptyMap())
+        private val stickers = MutableStateFlow<Map<String, TelefamCachedStickerEntity>>(emptyMap())
+        private val verifiedSafety = MutableStateFlow<Map<Pair<String, String>, TelefamVerifiedSafetyEntity>>(emptyMap())
 
         override fun observeProfile(userId: String): Flow<TelefamProfileEntity?> =
             profiles.map { it[userId] }
@@ -180,6 +211,116 @@ class TelefamProfileAndSyncTest {
 
         override suspend fun deleteSettings(userId: String) {
             settings.value = settings.value - userId
+        }
+
+        override suspend fun getE2eeStateOnce(userId: String): TelefamE2eeStateEntity? =
+            e2eeStates.value[userId]
+
+        override suspend fun upsertE2eeState(entity: TelefamE2eeStateEntity) {
+            e2eeStates.value = e2eeStates.value + (entity.userId to entity)
+        }
+
+        override suspend fun deleteE2eeState(userId: String) {
+            e2eeStates.value = e2eeStates.value - userId
+        }
+
+        override fun observeConversations(ownerUserId: String): Flow<List<TelefamChatConversationEntity>> =
+            conversations.map { map ->
+                map.values.filter { it.ownerUserId == ownerUserId }.sortedByDescending { it.updatedAtMs }
+            }
+
+        override suspend fun getConversationOnce(
+            ownerUserId: String,
+            conversationId: String
+        ): TelefamChatConversationEntity? = conversations.value[ownerUserId to conversationId]
+
+        override suspend fun upsertConversation(entity: TelefamChatConversationEntity) {
+            conversations.value = conversations.value + ((entity.ownerUserId to entity.conversationId) to entity)
+        }
+
+        override suspend fun upsertConversations(entities: List<TelefamChatConversationEntity>) {
+            val mutable = conversations.value.toMutableMap()
+            for (entity in entities) {
+                mutable[entity.ownerUserId to entity.conversationId] = entity
+            }
+            conversations.value = mutable
+        }
+
+        override suspend fun deleteConversationsForUser(ownerUserId: String) {
+            conversations.value = conversations.value.filterKeys { it.first != ownerUserId }
+        }
+
+        override fun observeMessagesForConversation(
+            ownerUserId: String,
+            conversationId: String,
+            nowMs: Long
+        ): Flow<List<TelefamChatMessageEntity>> = messages.map { map ->
+            map.values.filter {
+                it.ownerUserId == ownerUserId &&
+                    it.conversationId == conversationId &&
+                    (it.expiresAtMs == null || it.expiresAtMs!! > nowMs)
+            }.sortedBy { it.createdAtMs }
+        }
+
+        override suspend fun getMessagesForConversationOnce(
+            ownerUserId: String,
+            conversationId: String
+        ): List<TelefamChatMessageEntity> = messages.value.values.filter {
+            it.ownerUserId == ownerUserId && it.conversationId == conversationId
+        }.sortedBy { it.createdAtMs }
+
+        override suspend fun getMessageOnce(
+            ownerUserId: String,
+            messageId: String
+        ): TelefamChatMessageEntity? = messages.value[ownerUserId to messageId]
+
+        override suspend fun upsertMessage(entity: TelefamChatMessageEntity) {
+            messages.value = messages.value + ((entity.ownerUserId to entity.messageId) to entity)
+        }
+
+        override suspend fun upsertMessages(entities: List<TelefamChatMessageEntity>) {
+            val mutable = messages.value.toMutableMap()
+            for (entity in entities) {
+                mutable[entity.ownerUserId to entity.messageId] = entity
+            }
+            messages.value = mutable
+        }
+
+        override suspend fun deleteMessage(ownerUserId: String, messageId: String) {
+            messages.value = messages.value - (ownerUserId to messageId)
+        }
+
+        override suspend fun deleteExpiredMessages(nowMs: Long) {
+            messages.value = messages.value.filterValues { it.expiresAtMs == null || it.expiresAtMs!! > nowMs }
+        }
+
+        override suspend fun deleteMessagesForUser(ownerUserId: String) {
+            messages.value = messages.value.filterKeys { it.first != ownerUserId }
+        }
+
+        override suspend fun getStickersOnce(category: String): List<TelefamCachedStickerEntity> =
+            stickers.value.values.filter { category.isBlank() || it.category == category }
+                .sortedBy { it.sortOrder }
+
+        override suspend fun upsertStickers(entities: List<TelefamCachedStickerEntity>) {
+            val mutable = stickers.value.toMutableMap()
+            for (entity in entities) {
+                mutable[entity.stickerId] = entity
+            }
+            stickers.value = mutable
+        }
+
+        override suspend fun getVerifiedSafetyOnce(
+            ownerUserId: String,
+            peerUserId: String
+        ): TelefamVerifiedSafetyEntity? = verifiedSafety.value[ownerUserId to peerUserId]
+
+        override suspend fun upsertVerifiedSafety(entity: TelefamVerifiedSafetyEntity) {
+            verifiedSafety.value = verifiedSafety.value + ((entity.ownerUserId to entity.peerUserId) to entity)
+        }
+
+        override suspend fun deleteVerifiedSafetyForUser(ownerUserId: String) {
+            verifiedSafety.value = verifiedSafety.value.filterKeys { it.first != ownerUserId }
         }
     }
 
@@ -511,6 +652,106 @@ class TelefamProfileAndSyncTest {
             )
             return TelefamResult.Success(serverAppearance)
         }
+
+        override suspend fun registerE2eeKeys(
+            request: TelefamRegisterE2eeKeysRequestDto
+        ): TelefamResult<TelefamRegisterE2eeKeysResponseDto> = TelefamResult.Success(
+            TelefamRegisterE2eeKeysResponseDto(
+                registered = true,
+                remainingPreKeys = request.oneTimePreKeys.size,
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+        )
+
+        override suspend fun fetchE2eeBundle(
+            request: TelefamFetchE2eeBundleRequestDto
+        ): TelefamResult<TelefamE2eePreKeyBundleDto> =
+            TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))
+
+        override suspend fun saveE2eeBackup(
+            request: TelefamSaveE2eeBackupRequestDto
+        ): TelefamResult<TelefamE2eeBackupDto> = TelefamResult.Success(
+            TelefamE2eeBackupDto(
+                exists = true,
+                wrappedPayloadB64 = request.wrappedPayloadB64,
+                nonceB64 = request.nonceB64,
+                tagB64 = request.tagB64,
+                saltB64 = request.saltB64,
+                kdfIterations = request.kdfIterations
+            )
+        )
+
+        override suspend fun restoreE2eeBackup(
+            request: TelefamRestoreE2eeBackupRequestDto
+        ): TelefamResult<TelefamE2eeBackupDto> = TelefamResult.Success(TelefamE2eeBackupDto(exists = false))
+
+        override suspend fun listConversations(
+            request: TelefamListConversationsRequestDto
+        ): TelefamResult<TelefamListConversationsResponseDto> = TelefamResult.Success(
+            TelefamListConversationsResponseDto()
+        )
+
+        override suspend fun listMessages(
+            request: TelefamListMessagesRequestDto
+        ): TelefamResult<TelefamListMessagesResponseDto> = TelefamResult.Success(
+            TelefamListMessagesResponseDto(
+                conversationId = "conv_stub",
+                peerProfile = TelefamContactSummaryDto(
+                    userId = request.peerUserId,
+                    displayName = "Telefam User",
+                    username = "teleuser"
+                )
+            )
+        )
+
+        override suspend fun sendChatMessage(
+            request: TelefamSendChatMessageRequestDto
+        ): TelefamResult<TelefamChatMessageWireDto> = TelefamResult.Success(
+            TelefamChatMessageWireDto(
+                messageId = request.clientMessageId,
+                conversationId = "conv_stub",
+                senderId = serverProfile.userId,
+                recipientId = request.recipientUserId,
+                ciphertextType = request.ciphertextType,
+                ciphertextB64 = request.ciphertextB64,
+                senderDeviceId = request.senderDeviceId,
+                replyToMessageId = request.replyToMessageId,
+                contentKind = request.contentKind,
+                createdAtEpochMs = System.currentTimeMillis()
+            )
+        )
+
+        override suspend fun markChatReceipt(
+            request: TelefamChatReceiptRequestDto
+        ): TelefamResult<TelefamChatReceiptResponseDto> = TelefamResult.Success(
+            TelefamChatReceiptResponseDto(
+                updatedCount = request.messageIds.size,
+                receiptType = request.receiptType,
+                timestampEpochMs = System.currentTimeMillis()
+            )
+        )
+
+        override suspend fun updateChatPreferences(
+            request: TelefamUpdateChatPrefsRequestDto
+        ): TelefamResult<TelefamChatPrefsResponseDto> = TelefamResult.Success(
+            TelefamChatPrefsResponseDto(
+                conversationId = "conv_stub",
+                mutedUntilEpochMs = 0L,
+                disappearingTtlSeconds = request.disappearingTtlSeconds ?: 0L
+            )
+        )
+
+        override suspend fun listChatMediaHistory(
+            request: TelefamChatMediaHistoryRequestDto
+        ): TelefamResult<TelefamChatMediaHistoryResponseDto> = TelefamResult.Success(
+            TelefamChatMediaHistoryResponseDto(conversationId = "conv_stub")
+        )
+
+        override suspend fun queryStickerCatalog(
+            request: TelefamStickerCatalogRequestDto
+        ): TelefamResult<TelefamStickerCatalogResponseDto> = TelefamResult.Success(
+            TelefamStickerCatalogResponseDto()
+        )
     }
 
     @Before

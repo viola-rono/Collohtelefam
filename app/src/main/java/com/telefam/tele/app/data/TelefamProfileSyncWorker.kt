@@ -14,8 +14,8 @@ class TelefamProfileSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val repository = TelefamProfileRepository(applicationContext)
-        val synced = repository.syncPendingOperations()
-        return if (synced) Result.success() else Result.retry()
+        val profileSynced = TelefamProfileRepository(applicationContext).syncPendingOperations()
+        val chatSynced = TelefamChatRepository(applicationContext).syncPendingChatOps()
+        return if (profileSynced && chatSynced) Result.success() else Result.retry()
     }
 }

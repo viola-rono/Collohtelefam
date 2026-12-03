@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,6 +33,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -72,17 +75,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.telefam.tele.app.R
 import com.telefam.tele.app.data.TelefamAppearanceSettingsDto
+import com.telefam.tele.app.data.TelefamChatDeliveryState
+import com.telefam.tele.app.data.TelefamChatMessageItem
 import com.telefam.tele.app.data.TelefamContactSummaryDto
+import com.telefam.tele.app.data.TelefamConversationUiItem
 import com.telefam.tele.app.data.TelefamCountry
 import com.telefam.tele.app.data.TelefamPrivacySettingsDto
 import com.telefam.tele.app.data.TelefamProcessedUploadImage
+import com.telefam.tele.app.data.TelefamSafetyNumberSummary
+import com.telefam.tele.app.data.TelefamStickerItemDto
 import com.telefam.tele.app.data.TelefamThemesCatalog
 import com.telefam.tele.app.data.TelefamUserProfileDto
 import com.telefam.tele.app.ui.auth.TelefamConnectionsListType
 import com.telefam.tele.app.ui.auth.TelefamContactsTab
 import com.telefam.tele.app.ui.auth.TelefamHomeOverlay
 import com.telefam.tele.app.ui.auth.TelefamHomeTab
+import com.telefam.tele.app.ui.chat.TelefamIndividualChatScreen
+import com.telefam.tele.app.ui.chat.TelefamMediaHistoryScreen
+import com.telefam.tele.app.ui.chat.TelefamVerifyEncryptionScreen
 import com.telefam.tele.app.ui.components.TelefamLucideIcons
+import com.telefam.tele.app.ui.contacts.TelefamContactAvatar
 import com.telefam.tele.app.ui.contacts.TelefamContactsScreen
 import com.telefam.tele.app.ui.contacts.TelefamUserProfileScreen
 import com.telefam.tele.app.ui.profile.TelefamProfileScreen
@@ -92,6 +104,10 @@ import com.telefam.tele.app.ui.settings.TelefamThemesScreen
 import com.telefam.tele.app.ui.theme.LocalTelefamColors
 import com.telefam.tele.app.ui.theme.LocalTelefamIsDark
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun TelefamHomeScreen(
@@ -151,6 +167,35 @@ fun TelefamHomeScreen(
     onUpdatePrivacySettings: (TelefamPrivacySettingsDto) -> Unit,
     onSelectWallpaperTheme: (String) -> Unit,
     onSelectBubbleColor: (String) -> Unit,
+    conversations: List<TelefamConversationUiItem> = emptyList(),
+    activeChatPeer: TelefamContactSummaryDto? = null,
+    activeChatMessages: List<TelefamChatMessageItem> = emptyList(),
+    activeChatMediaHistory: List<TelefamChatMessageItem> = emptyList(),
+    isPeerTyping: Boolean = false,
+    activeSafetyNumber: TelefamSafetyNumberSummary? = null,
+    stickerCategory: String = "STICKER",
+    stickerSearchQuery: String = "",
+    stickerItems: List<TelefamStickerItemDto> = emptyList(),
+    stickerCachedBytesById: Map<String, ByteArray> = emptyMap(),
+    isStickersLoading: Boolean = false,
+    isStickersLoadingMore: Boolean = false,
+    hasMoreStickers: Boolean = false,
+    onOpenChatWithUser: (TelefamContactSummaryDto) -> Unit = {},
+    onCloseIndividualChat: () -> Unit = {},
+    onOpenPeerProfileFromChat: () -> Unit = {},
+    onSendChatText: (text: String, replyTo: TelefamChatMessageItem?) -> Unit = { _, _ -> },
+    onSendChatSticker: (item: TelefamStickerItemDto, replyTo: TelefamChatMessageItem?) -> Unit = { _, _ -> },
+    onSendGreetingSticker: () -> Unit = {},
+    onChatTypingChange: (Boolean) -> Unit = {},
+    onOpenChatMediaHistory: () -> Unit = {},
+    onUpdateChatMuteDuration: (Long) -> Unit = {},
+    onUpdateChatDisappearingTtl: (Long) -> Unit = {},
+    onOpenVerifyE2ee: () -> Unit = {},
+    onTogglePeerSafetyVerified: (Boolean) -> Unit = {},
+    onSelectStickerCategory: (String) -> Unit = {},
+    onStickerSearchQueryChange: (String) -> Unit = {},
+    onLoadMoreStickers: () -> Unit = {},
+    onRequestStickerPreviewBytes: (TelefamStickerItemDto) -> Unit = {},
     onSelectTab: (TelefamHomeTab) -> Unit,
     onToggleTheme: (currentlyDark: Boolean) -> Unit,
     onSignOut: () -> Unit
@@ -185,10 +230,25 @@ fun TelefamHomeScreen(
             selectedUserProfile != null ||
             activeTab != TelefamHomeTab.CHATS
     ) {
-        when {
-            activeHomeOverlay != TelefamHomeOverlay.NONE -> onCloseHomeOverlay()
-            selectedUserProfile != null -> onCloseUserProfile()
-            else -> onSelectTab(TelefamHomeTab.CHATS)
+        when (activeHomeOverlay) {
+            TelefamHomeOverlay.CHAT_MEDIA_HISTORY,
+            TelefamHomeOverlay.CHAT_VERIFY_ENCRYPTION -> {
+                if (activeChatPeer != null) {
+                    onOpenHomeOverlay(TelefamHomeOverlay.INDIVIDUAL_CHAT)
+                } else {
+                    onCloseHomeOverlay()
+                }
+            }
+            TelefamHomeOverlay.INDIVIDUAL_CHAT -> onCloseIndividualChat()
+            TelefamHomeOverlay.PRIVACY_SETTINGS,
+            TelefamHomeOverlay.THEMES_AND_BUBBLES -> onCloseHomeOverlay()
+            TelefamHomeOverlay.NONE -> {
+                if (selectedUserProfile != null) {
+                    onCloseUserProfile()
+                } else {
+                    onSelectTab(TelefamHomeTab.CHATS)
+                }
+            }
         }
     }
 
@@ -263,6 +323,76 @@ fun TelefamHomeScreen(
                             )
                         }
 
+                        activeHomeOverlay == TelefamHomeOverlay.CHAT_MEDIA_HISTORY && activeChatPeer != null -> {
+                            TelefamMediaHistoryScreen(
+                                peer = activeChatPeer,
+                                items = activeChatMediaHistory,
+                                cachedStickerBytes = stickerCachedBytesById,
+                                bubbleStyle = TelefamThemesCatalog.resolveBubble(appearanceSettings.bubbleColorId),
+                                onBack = { onOpenHomeOverlay(TelefamHomeOverlay.INDIVIDUAL_CHAT) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        activeHomeOverlay == TelefamHomeOverlay.CHAT_VERIFY_ENCRYPTION && activeChatPeer != null -> {
+                            TelefamVerifyEncryptionScreen(
+                                peer = activeChatPeer,
+                                peerAvatarBytes = activeChatPeer.avatarMediaId?.let { contactMediaBytesById[it] },
+                                safetyNumber = activeSafetyNumber,
+                                bubbleStyle = TelefamThemesCatalog.resolveBubble(appearanceSettings.bubbleColorId),
+                                onToggleVerified = onTogglePeerSafetyVerified,
+                                onBack = { onOpenHomeOverlay(TelefamHomeOverlay.INDIVIDUAL_CHAT) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        activeHomeOverlay == TelefamHomeOverlay.INDIVIDUAL_CHAT && activeChatPeer != null -> {
+                            val activeConv = conversations.firstOrNull { it.peerProfile.userId == activeChatPeer.userId }
+                            TelefamIndividualChatScreen(
+                                peer = activeChatPeer,
+                                ownerUserId = profile?.userId.orEmpty(),
+                                conversation = activeConv,
+                                messages = activeChatMessages,
+                                peerAvatarBytes = activeChatPeer.avatarMediaId?.let { contactMediaBytesById[it] },
+                                isPeerTyping = isPeerTyping,
+                                privacySettings = privacySettings,
+                                appearanceSettings = appearanceSettings,
+                                stickerCategory = stickerCategory,
+                                stickerSearchQuery = stickerSearchQuery,
+                                stickerItems = stickerItems,
+                                stickerCachedBytesById = stickerCachedBytesById,
+                                isStickersLoading = isStickersLoading,
+                                isStickersLoadingMore = isStickersLoadingMore,
+                                hasMoreStickers = hasMoreStickers,
+                                onBack = onCloseIndividualChat,
+                                onOpenPeerProfile = onOpenPeerProfileFromChat,
+                                onSendTextMessage = onSendChatText,
+                                onSendStickerMessage = onSendChatSticker,
+                                onSendGreetingSticker = onSendGreetingSticker,
+                                onTypingChange = onChatTypingChange,
+                                onOpenMediaHistory = onOpenChatMediaHistory,
+                                onUpdateMuteDurationSeconds = onUpdateChatMuteDuration,
+                                onUpdateDisappearingTtlSeconds = onUpdateChatDisappearingTtl,
+                                onOpenVerifyE2ee = onOpenVerifyE2ee,
+                                onBlockToggle = { block -> onBlockUser(activeChatPeer.userId, block) },
+                                onSubmitReport = { reason, details ->
+                                    onSubmitUserReport(activeChatPeer.userId, reason, details)
+                                },
+                                onSelectStickerCategory = onSelectStickerCategory,
+                                onStickerSearchQueryChange = onStickerSearchQueryChange,
+                                onLoadMoreStickers = onLoadMoreStickers,
+                                onRequestStickerPreviewBytes = onRequestStickerPreviewBytes,
+                                onComingSoon = ::showComingSoon,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
                         selectedUserProfile != null -> {
                             TelefamUserProfileScreen(
                                 user = selectedUserProfile,
@@ -293,6 +423,7 @@ fun TelefamHomeScreen(
                                 },
                                 onShowMessage = ::showMessage,
                                 onComingSoon = ::showComingSoon,
+                                onMessageClick = { onOpenChatWithUser(selectedUserProfile) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
@@ -365,9 +496,14 @@ fun TelefamHomeScreen(
 
                                 TelefamHomeSheetBody(
                                     activeTab = activeTab,
+                                    ownerUserId = profile?.userId.orEmpty(),
+                                    conversations = conversations,
+                                    contactMediaBytesById = contactMediaBytesById,
+                                    showOnlineIndicators = privacySettings.onlineIndicators != "NOBODY",
                                     appearanceThemeId = appearanceSettings.themeId,
                                     isWideScreen = true,
-                                    onStartChatClick = ::showComingSoon,
+                                    onOpenConversation = { conv -> onOpenChatWithUser(conv.peerProfile) },
+                                    onStartChatClick = { onSelectTab(TelefamHomeTab.CONTACTS) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -406,6 +542,70 @@ fun TelefamHomeScreen(
                             )
                         }
 
+                        activeHomeOverlay == TelefamHomeOverlay.CHAT_MEDIA_HISTORY && activeChatPeer != null -> {
+                            TelefamMediaHistoryScreen(
+                                peer = activeChatPeer,
+                                items = activeChatMediaHistory,
+                                cachedStickerBytes = stickerCachedBytesById,
+                                bubbleStyle = TelefamThemesCatalog.resolveBubble(appearanceSettings.bubbleColorId),
+                                onBack = { onOpenHomeOverlay(TelefamHomeOverlay.INDIVIDUAL_CHAT) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        activeHomeOverlay == TelefamHomeOverlay.CHAT_VERIFY_ENCRYPTION && activeChatPeer != null -> {
+                            TelefamVerifyEncryptionScreen(
+                                peer = activeChatPeer,
+                                peerAvatarBytes = activeChatPeer.avatarMediaId?.let { contactMediaBytesById[it] },
+                                safetyNumber = activeSafetyNumber,
+                                bubbleStyle = TelefamThemesCatalog.resolveBubble(appearanceSettings.bubbleColorId),
+                                onToggleVerified = onTogglePeerSafetyVerified,
+                                onBack = { onOpenHomeOverlay(TelefamHomeOverlay.INDIVIDUAL_CHAT) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        activeHomeOverlay == TelefamHomeOverlay.INDIVIDUAL_CHAT && activeChatPeer != null -> {
+                            val activeConv = conversations.firstOrNull { it.peerProfile.userId == activeChatPeer.userId }
+                            TelefamIndividualChatScreen(
+                                peer = activeChatPeer,
+                                ownerUserId = profile?.userId.orEmpty(),
+                                conversation = activeConv,
+                                messages = activeChatMessages,
+                                peerAvatarBytes = activeChatPeer.avatarMediaId?.let { contactMediaBytesById[it] },
+                                isPeerTyping = isPeerTyping,
+                                privacySettings = privacySettings,
+                                appearanceSettings = appearanceSettings,
+                                stickerCategory = stickerCategory,
+                                stickerSearchQuery = stickerSearchQuery,
+                                stickerItems = stickerItems,
+                                stickerCachedBytesById = stickerCachedBytesById,
+                                isStickersLoading = isStickersLoading,
+                                isStickersLoadingMore = isStickersLoadingMore,
+                                hasMoreStickers = hasMoreStickers,
+                                onBack = onCloseIndividualChat,
+                                onOpenPeerProfile = onOpenPeerProfileFromChat,
+                                onSendTextMessage = onSendChatText,
+                                onSendStickerMessage = onSendChatSticker,
+                                onSendGreetingSticker = onSendGreetingSticker,
+                                onTypingChange = onChatTypingChange,
+                                onOpenMediaHistory = onOpenChatMediaHistory,
+                                onUpdateMuteDurationSeconds = onUpdateChatMuteDuration,
+                                onUpdateDisappearingTtlSeconds = onUpdateChatDisappearingTtl,
+                                onOpenVerifyE2ee = onOpenVerifyE2ee,
+                                onBlockToggle = { block -> onBlockUser(activeChatPeer.userId, block) },
+                                onSubmitReport = { reason, details ->
+                                    onSubmitUserReport(activeChatPeer.userId, reason, details)
+                                },
+                                onSelectStickerCategory = onSelectStickerCategory,
+                                onStickerSearchQueryChange = onStickerSearchQueryChange,
+                                onLoadMoreStickers = onLoadMoreStickers,
+                                onRequestStickerPreviewBytes = onRequestStickerPreviewBytes,
+                                onComingSoon = ::showComingSoon,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
                         selectedUserProfile != null -> {
                             TelefamUserProfileScreen(
                                 user = selectedUserProfile,
@@ -436,6 +636,7 @@ fun TelefamHomeScreen(
                                 },
                                 onShowMessage = ::showMessage,
                                 onComingSoon = ::showComingSoon,
+                                onMessageClick = { onOpenChatWithUser(selectedUserProfile) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -496,9 +697,14 @@ fun TelefamHomeScreen(
 
                             TelefamHomeSheetBody(
                                 activeTab = activeTab,
+                                ownerUserId = profile?.userId.orEmpty(),
+                                conversations = conversations,
+                                contactMediaBytesById = contactMediaBytesById,
+                                showOnlineIndicators = privacySettings.onlineIndicators != "NOBODY",
                                 appearanceThemeId = appearanceSettings.themeId,
                                 isWideScreen = false,
-                                onStartChatClick = ::showComingSoon,
+                                onOpenConversation = { conv -> onOpenChatWithUser(conv.peerProfile) },
+                                onStartChatClick = { onSelectTab(TelefamHomeTab.CONTACTS) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -739,15 +945,21 @@ private fun TelefamHomeTopBar(
 @Composable
 private fun TelefamHomeSheetBody(
     activeTab: TelefamHomeTab,
+    ownerUserId: String,
+    conversations: List<TelefamConversationUiItem>,
+    contactMediaBytesById: Map<String, ByteArray>,
+    showOnlineIndicators: Boolean,
     appearanceThemeId: String,
     isWideScreen: Boolean,
+    onOpenConversation: (TelefamConversationUiItem) -> Unit,
     onStartChatClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTelefamColors.current
     val isDark = LocalTelefamIsDark.current
     val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    val customWallpaper = appearanceThemeId != "classic_crimson"
+    val showConversationsList = activeTab == TelefamHomeTab.CHATS && conversations.isNotEmpty()
+    val customWallpaper = appearanceThemeId != "classic_crimson" && !showConversationsList
     val resolvedTheme = remember(appearanceThemeId) {
         TelefamThemesCatalog.resolveTheme(appearanceThemeId)
     }
@@ -757,114 +969,305 @@ private fun TelefamHomeSheetBody(
         shape = sheetShape,
         color = colors.homeBodySurface
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            if (customWallpaper) {
-                TelefamThemeWallpaperLayer(
-                    theme = resolvedTheme,
-                    isDark = isDark,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Column(
+        if (showConversationsList) {
+            LazyColumn(
                 modifier = Modifier
-                    .padding(horizontal = 24.dp)
-                    .widthIn(max = if (isWideScreen) 480.dp else 400.dp)
-                    .fillMaxWidth()
-                    .then(
-                        if (customWallpaper) {
-                            Modifier
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(
-                                    colors.homeBodySurface.copy(alpha = if (isDark) 0.78f else 0.86f)
-                                )
-                                .padding(horizontal = 20.dp, vertical = 28.dp)
-                        } else {
-                            Modifier
-                        }
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                    .fillMaxSize()
+                    .testTag("home_conversations_list"),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp)
             ) {
-                when (activeTab) {
-                    TelefamHomeTab.CHATS -> {
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(colors.homeIconBadgeBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = TelefamLucideIcons.MessagesSquare,
-                                contentDescription = stringResource(R.string.telefam_cd_chats_empty),
-                                tint = colors.brandCrimson,
-                                modifier = Modifier.size(28.dp)
+                items(
+                    items = conversations,
+                    key = { it.conversationId }
+                ) { conv ->
+                    HomeConversationRow(
+                        conversation = conv,
+                        ownerUserId = ownerUserId,
+                        avatarBytes = conv.peerProfile.avatarMediaId?.let { contactMediaBytesById[it] },
+                        showOnlineIndicator = showOnlineIndicators,
+                        onClick = { onOpenConversation(conv) },
+                        modifier = Modifier.animateItem()
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (customWallpaper) {
+                    TelefamThemeWallpaperLayer(
+                        theme = resolvedTheme,
+                        isDark = isDark,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .widthIn(max = if (isWideScreen) 480.dp else 400.dp)
+                        .fillMaxWidth()
+                        .then(
+                            if (customWallpaper) {
+                                Modifier
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(
+                                        colors.homeBodySurface.copy(alpha = if (isDark) 0.78f else 0.86f)
+                                    )
+                                    .padding(horizontal = 20.dp, vertical = 28.dp)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    when (activeTab) {
+                        TelefamHomeTab.CHATS -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.homeIconBadgeBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = TelefamLucideIcons.MessagesSquare,
+                                    contentDescription = stringResource(R.string.telefam_cd_chats_empty),
+                                    tint = colors.brandCrimson,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(18.dp))
+
+                            Text(
+                                text = stringResource(R.string.telefam_home_empty_title),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textPrimary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("home_chats_empty_title")
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Text(
+                                text = stringResource(R.string.telefam_home_empty_subtitle),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp
+                                ),
+                                color = colors.homeMutedText,
+                                textAlign = TextAlign.Center
+                            )
+
+                            Spacer(modifier = Modifier.height(22.dp))
+
+                            StartChatPillButton(
+                                text = stringResource(R.string.telefam_home_start_chat),
+                                onClick = onStartChatClick
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(18.dp))
+                        TelefamHomeTab.CONTACTS -> {
+                            ComingSoonTabContent(
+                                icon = TelefamLucideIcons.Users,
+                                title = stringResource(R.string.telefam_nav_contacts)
+                            )
+                        }
 
-                        Text(
-                            text = stringResource(R.string.telefam_home_empty_title),
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = colors.textPrimary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.testTag("home_chats_empty_title")
-                        )
+                        TelefamHomeTab.POST -> {
+                            ComingSoonTabContent(
+                                icon = TelefamLucideIcons.Plus,
+                                title = stringResource(R.string.telefam_nav_post)
+                            )
+                        }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        TelefamHomeTab.FEEDS -> {
+                            ComingSoonTabContent(
+                                icon = TelefamLucideIcons.FeedsStack,
+                                title = stringResource(R.string.telefam_nav_feeds)
+                            )
+                        }
 
-                        Text(
-                            text = stringResource(R.string.telefam_home_empty_subtitle),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 19.sp
-                            ),
-                            color = colors.homeMutedText,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Spacer(modifier = Modifier.height(22.dp))
-
-                        StartChatPillButton(
-                            text = stringResource(R.string.telefam_home_start_chat),
-                            onClick = onStartChatClick
-                        )
+                        TelefamHomeTab.PROFILE -> Unit
                     }
-
-                    TelefamHomeTab.CONTACTS -> {
-                        ComingSoonTabContent(
-                            icon = TelefamLucideIcons.Users,
-                            title = stringResource(R.string.telefam_nav_contacts)
-                        )
-                    }
-
-                    TelefamHomeTab.POST -> {
-                        ComingSoonTabContent(
-                            icon = TelefamLucideIcons.Plus,
-                            title = stringResource(R.string.telefam_nav_post)
-                        )
-                    }
-
-                    TelefamHomeTab.FEEDS -> {
-                        ComingSoonTabContent(
-                            icon = TelefamLucideIcons.FeedsStack,
-                            title = stringResource(R.string.telefam_nav_feeds)
-                        )
-                    }
-
-                    TelefamHomeTab.PROFILE -> Unit
                 }
             }
         }
     }
+}
+
+@Composable
+private fun HomeConversationRow(
+    conversation: TelefamConversationUiItem,
+    ownerUserId: String,
+    avatarBytes: ByteArray?,
+    showOnlineIndicator: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalTelefamColors.current
+    val peerName = conversation.peerProfile.relation.nickname?.takeIf { it.isNotBlank() }
+        ?: conversation.peerProfile.displayName
+    val isMuted = conversation.mutedUntilEpochMs > System.currentTimeMillis()
+    val isOnline = conversation.peerOnline && showOnlineIndicator
+    val showJoined = conversation.peerJoinedNotice && conversation.lastMessagePreview.isBlank()
+    val timestampText = remember(conversation.lastMessageTimestampMs, conversation.updatedAtEpochMs) {
+        val ts = maxOf(conversation.lastMessageTimestampMs, conversation.updatedAtEpochMs)
+        formatHomeConvTimestamp(ts)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag("home_conversation_${conversation.peerProfile.userId}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                TelefamContactAvatar(
+                    displayName = peerName,
+                    avatarBytes = avatarBytes,
+                    size = 54.dp
+                )
+                if (isOnline) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF10C800))
+                            .border(2.dp, colors.homeBodySurface, CircleShape)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = peerName,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (conversation.lastMessageSenderId == ownerUserId && !showJoined) {
+                        val statusIcon = when (conversation.lastMessageDeliveryState) {
+                            TelefamChatDeliveryState.PENDING.name -> TelefamLucideIcons.Clock
+                            TelefamChatDeliveryState.SENT.name -> TelefamLucideIcons.Check
+                            else -> TelefamLucideIcons.CheckCheck
+                        }
+                        val statusTint = if (conversation.lastMessageDeliveryState == TelefamChatDeliveryState.READ.name) {
+                            Color(0xFF38BDF8)
+                        } else {
+                            colors.homeMutedText
+                        }
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = null,
+                            tint = statusTint,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    if (timestampText.isNotEmpty()) {
+                        Text(
+                            text = timestampText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = if (conversation.unreadCount > 0) colors.brandCrimson else colors.homeMutedText
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isMuted) {
+                        Icon(
+                            imageVector = TelefamLucideIcons.BellOff,
+                            contentDescription = null,
+                            tint = colors.homeMutedText,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                    }
+                    Text(
+                        text = if (showJoined) {
+                            stringResource(R.string.telefam_chat_joined_notice, peerName)
+                        } else {
+                            conversation.lastMessagePreview
+                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = if (showJoined) FontWeight.Medium else FontWeight.Normal
+                        ),
+                        color = if (showJoined) Color(0xFF2563EB) else colors.homeMutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (conversation.unreadCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 21.dp)
+                                .clip(CircleShape)
+                                .background(colors.brandCrimson)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (conversation.unreadCount > 99) "99+" else conversation.unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 82.dp, end = 16.dp),
+            color = colors.dividerColor.copy(alpha = 0.35f)
+        )
+    }
+}
+
+private fun formatHomeConvTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    val now = Calendar.getInstance()
+    val then = Calendar.getInstance().apply { timeInMillis = epochMs }
+    val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+        now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "HH:mm" else "MMM d"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(epochMs))
 }
 
 @Composable

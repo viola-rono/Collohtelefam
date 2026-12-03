@@ -41,6 +41,16 @@ object TelefamNativeCore {
         tagB64: String
     ): String?
 
+    private external fun nativeDeriveBackupWrappingKey(
+        secret: String,
+        saltBytes: ByteArray,
+        iterations: Int
+    ): ByteArray
+
+    private external fun nativeFormatSafetyNumberBlocks(digits60: String): String
+
+    private external fun nativeComputeStickerCacheDigest(stickerId: String, mediaUrl: String): String
+
     fun normalizeE164(dialCode: String, nationalNumber: String): String {
         if (nativeLoaded) {
             return nativeNormalizeE164(dialCode, nationalNumber)
@@ -115,6 +125,48 @@ object TelefamNativeCore {
 
         val pt = chacha20Xor(encKey, nonce, ct)
         return String(pt, Charsets.UTF_8)
+    }
+
+    fun deriveBackupWrappingKey(secret: String, salt: ByteArray, iterations: Int = 10000): ByteArray {
+        val safeIters = maxOf(1000, iterations)
+        if (nativeLoaded) {
+            return nativeDeriveBackupWrappingKey(secret, salt, safeIters)
+        }
+        val keyBytes = secret.toByteArray(Charsets.UTF_8)
+        val blockInput = salt + byteArrayOf(0x00, 0x00, 0x00, 0x01)
+        var u = hmacSha256(keyBytes, blockInput)
+        val result = u.copyOf()
+        for (i in 1 until safeIters) {
+            u = hmacSha256(keyBytes, u)
+            for (b in 0 until 32) {
+                result[b] = (result[b].toInt() xor u[b].toInt()).toByte()
+            }
+        }
+        return result
+    }
+
+    fun formatSafetyNumberBlocks(digits60: String): String {
+        if (nativeLoaded) {
+            return nativeFormatSafetyNumberBlocks(digits60)
+        }
+        val clean = digits60.filter { it.isDigit() }
+        if (clean.isEmpty()) return ""
+        val sb = StringBuilder(clean.length + 12)
+        clean.forEachIndexed { i, ch ->
+            if (i > 0 && i % 5 == 0) {
+                sb.append(if ((i / 5) % 4 == 0) '\n' else ' ')
+            }
+            sb.append(ch)
+        }
+        return sb.toString()
+    }
+
+    fun computeStickerCacheDigest(stickerId: String, mediaUrl: String): String {
+        if (nativeLoaded) {
+            return nativeComputeStickerCacheDigest(stickerId, mediaUrl)
+        }
+        val bytes = "$stickerId|$mediaUrl".toByteArray(Charsets.UTF_8)
+        return sha256Bytes(bytes).joinToString("") { "%02x".format(it) }
     }
 
     fun sha256Bytes(data: ByteArray): ByteArray =

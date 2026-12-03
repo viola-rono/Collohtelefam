@@ -70,4 +70,74 @@ interface TelefamProfileDao {
 
     @Query("DELETE FROM telefam_cached_settings WHERE userId = :userId")
     suspend fun deleteSettings(userId: String)
+
+    @Query("SELECT * FROM telefam_e2ee_state WHERE userId = :userId LIMIT 1")
+    suspend fun getE2eeStateOnce(userId: String): TelefamE2eeStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertE2eeState(entity: TelefamE2eeStateEntity)
+
+    @Query("DELETE FROM telefam_e2ee_state WHERE userId = :userId")
+    suspend fun deleteE2eeState(userId: String)
+
+    @Query("SELECT * FROM telefam_chat_conversations WHERE ownerUserId = :ownerUserId ORDER BY updatedAtMs DESC")
+    fun observeConversations(ownerUserId: String): Flow<List<TelefamChatConversationEntity>>
+
+    @Query("SELECT * FROM telefam_chat_conversations WHERE ownerUserId = :ownerUserId AND conversationId = :conversationId LIMIT 1")
+    suspend fun getConversationOnce(ownerUserId: String, conversationId: String): TelefamChatConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversation(entity: TelefamChatConversationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversations(entities: List<TelefamChatConversationEntity>)
+
+    @Query("DELETE FROM telefam_chat_conversations WHERE ownerUserId = :ownerUserId")
+    suspend fun deleteConversationsForUser(ownerUserId: String)
+
+    @Query("SELECT * FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND conversationId = :conversationId AND (expiresAtMs IS NULL OR expiresAtMs > :nowMs) ORDER BY createdAtMs ASC")
+    fun observeMessagesForConversation(
+        ownerUserId: String,
+        conversationId: String,
+        nowMs: Long
+    ): Flow<List<TelefamChatMessageEntity>>
+
+    @Query("SELECT * FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND conversationId = :conversationId ORDER BY createdAtMs ASC")
+    suspend fun getMessagesForConversationOnce(
+        ownerUserId: String,
+        conversationId: String
+    ): List<TelefamChatMessageEntity>
+
+    @Query("SELECT * FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND messageId = :messageId LIMIT 1")
+    suspend fun getMessageOnce(ownerUserId: String, messageId: String): TelefamChatMessageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessage(entity: TelefamChatMessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessages(entities: List<TelefamChatMessageEntity>)
+
+    @Query("DELETE FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND messageId = :messageId")
+    suspend fun deleteMessage(ownerUserId: String, messageId: String)
+
+    @Query("DELETE FROM telefam_chat_messages WHERE expiresAtMs IS NOT NULL AND expiresAtMs <= :nowMs")
+    suspend fun deleteExpiredMessages(nowMs: Long)
+
+    @Query("DELETE FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId")
+    suspend fun deleteMessagesForUser(ownerUserId: String)
+
+    @Query("SELECT * FROM telefam_cached_stickers WHERE (:category = '' OR category = :category) ORDER BY sortOrder ASC")
+    suspend fun getStickersOnce(category: String = ""): List<TelefamCachedStickerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStickers(entities: List<TelefamCachedStickerEntity>)
+
+    @Query("SELECT * FROM telefam_verified_safety WHERE ownerUserId = :ownerUserId AND peerUserId = :peerUserId LIMIT 1")
+    suspend fun getVerifiedSafetyOnce(ownerUserId: String, peerUserId: String): TelefamVerifiedSafetyEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVerifiedSafety(entity: TelefamVerifiedSafetyEntity)
+
+    @Query("DELETE FROM telefam_verified_safety WHERE ownerUserId = :ownerUserId")
+    suspend fun deleteVerifiedSafetyForUser(ownerUserId: String)
 }

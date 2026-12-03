@@ -237,4 +237,28 @@ object TelefamProfileSanitizer {
         "1664" to "MS", "1758" to "LC", "1767" to "DM", "1784" to "VC", "1787" to "PR",
         "1809" to "DO", "1868" to "TT", "1869" to "KN", "1876" to "JM"
     )
+
+    private val validStickerCategories = setOf("ALL", "STICKER", "GIF", "CLIP", "EMOJI")
+    private val validContentKinds = setOf("TEXT", "STICKER", "GIF", "CLIP", "EMOJI", "LINK", "MEDIA", "DOC")
+    private val allowedDisappearingTtls = setOf(0L, 86400L, 604800L, 2592000L)
+
+    fun sanitizeStickerCategory(raw: String?): String {
+        val upper = raw?.trim()?.uppercase(Locale.US) ?: return "STICKER"
+        return if (upper in validStickerCategories) upper else "STICKER"
+    }
+
+    fun sanitizeSearchQuery(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return htmlTagRegex.replace(raw, "").trim().take(48)
+    }
+
+    fun sanitizeContentKind(raw: String?): String {
+        val upper = raw?.trim()?.uppercase(Locale.US) ?: return "TEXT"
+        return if (upper in validContentKinds) upper else "TEXT"
+    }
+
+    fun sanitizeDisappearingTtl(seconds: Long?): Long? {
+        if (seconds == null) return null
+        return if (seconds in allowedDisappearingTtls) seconds else null
+    }
 }

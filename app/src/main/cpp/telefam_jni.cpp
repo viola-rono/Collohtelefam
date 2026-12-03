@@ -95,3 +95,41 @@ Java_com_telefam_tele_app_core_TelefamNativeCore_nativeDecryptEnvelope(
   if (!pt.has_value()) return nullptr;
   return env->NewStringUTF(pt->c_str());
 }
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeDeriveBackupWrappingKey(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring secret,
+    jbyteArray salt_bytes,
+    jint iterations) {
+  auto salt = jbytearray_to_vec(env, salt_bytes);
+  auto key = telefam::core::derive_backup_wrapping_key(
+      jstring_to_std(env, secret),
+      salt,
+      static_cast<uint32_t>(iterations > 0 ? iterations : 10000));
+  jbyteArray out = env->NewByteArray(static_cast<jsize>(key.size()));
+  env->SetByteArrayRegion(out, 0, static_cast<jsize>(key.size()), reinterpret_cast<const jbyte*>(key.data()));
+  return out;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeFormatSafetyNumberBlocks(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring digits60) {
+  auto formatted = telefam::core::format_safety_number_blocks(jstring_to_std(env, digits60));
+  return env->NewStringUTF(formatted.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_telefam_tele_app_core_TelefamNativeCore_nativeComputeStickerCacheDigest(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring sticker_id,
+    jstring media_url) {
+  auto digest = telefam::core::compute_sticker_cache_digest(
+      jstring_to_std(env, sticker_id),
+      jstring_to_std(env, media_url));
+  return env->NewStringUTF(digest.c_str());
+}

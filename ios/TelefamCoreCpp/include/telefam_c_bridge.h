@@ -41,6 +41,18 @@ char* telefam_decrypt_envelope(
 void telefam_free_string(char* ptr);
 void telefam_free_envelope(TelefamCEnvelope env);
 
+int32_t telefam_derive_backup_wrapping_key(
+    const char* secret,
+    const uint8_t* salt,
+    size_t salt_len,
+    uint32_t iterations,
+    uint8_t out_key_32[32]
+);
+
+char* telefam_format_safety_number_blocks(const char* digits60);
+
+char* telefam_compute_sticker_cache_digest(const char* sticker_id, const char* media_url);
+
 #ifdef __cplusplus
 }
 #endif

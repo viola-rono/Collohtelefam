@@ -56,6 +56,17 @@ std::optional<std::string> decrypt_envelope(
     const std::string& ciphertext_b64,
     const std::string& tag_b64);
 
+std::array<uint8_t, 32> derive_backup_wrapping_key(
+    const std::string& secret,
+    const std::vector<uint8_t>& salt,
+    uint32_t iterations);
+
+std::string format_safety_number_blocks(const std::string& digits60);
+
+std::string compute_sticker_cache_digest(
+    const std::string& sticker_id,
+    const std::string& media_url);
+
 }  // namespace telefam::core
 
 #endif  // TELEFAM_CRYPTO_HPP

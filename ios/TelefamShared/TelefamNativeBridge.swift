@@ -120,4 +120,42 @@ public enum TelefamNativeBridge {
         }
         return data
     }
+
+    public static func deriveBackupWrappingKey(secret: String, salt: Data, iterations: UInt32 = 10000) -> Data {
+        var outKey = [UInt8](repeating: 0, count: 32)
+        _ = secret.withCString { secretPtr in
+            salt.withUnsafeBytes { saltRaw in
+                telefam_derive_backup_wrapping_key(
+                    secretPtr,
+                    saltRaw.bindMemory(to: UInt8.self).baseAddress,
+                    salt.count,
+                    iterations,
+                    &outKey
+                )
+            }
+        }
+        return Data(outKey)
+    }
+
+    public static func formatSafetyNumberBlocks(_ digits60: String) -> String {
+        guard let cStr = digits60.withCString({ ptr in
+            telefam_format_safety_number_blocks(ptr)
+        }) else {
+            return ""
+        }
+        defer { telefam_free_string(cStr) }
+        return String(cString: cStr)
+    }
+
+    public static func computeStickerCacheDigest(stickerId: String, mediaUrl: String) -> String {
+        guard let cStr = stickerId.withCString({ idPtr in
+            mediaUrl.withCString { urlPtr in
+                telefam_compute_sticker_cache_digest(idPtr, urlPtr)
+            }
+        }) else {
+            return ""
+        }
+        defer { telefam_free_string(cStr) }
+        return String(cString: cStr)
+    }
 }

@@ -372,4 +372,57 @@ std::optional<std::string> decrypt_envelope(
   return std::string(pt.begin(), pt.end());
 }
 
+std::array<uint8_t, 32> derive_backup_wrapping_key(
+    const std::string& secret,
+    const std::vector<uint8_t>& salt,
+    uint32_t iterations) {
+  std::vector<uint8_t> key_bytes(secret.begin(), secret.end());
+  uint32_t safe_iters = std::max<uint32_t>(1000u, iterations);
+  std::vector<uint8_t> block_input = salt;
+  block_input.push_back(0x00u);
+  block_input.push_back(0x00u);
+  block_input.push_back(0x00u);
+  block_input.push_back(0x01u);
+
+  auto u = hmac_sha256(key_bytes, block_input);
+  std::array<uint8_t, 32> result = u;
+  for (uint32_t iter = 1; iter < safe_iters; ++iter) {
+    std::vector<uint8_t> prev(u.begin(), u.end());
+    u = hmac_sha256(key_bytes, prev);
+    for (size_t i = 0; i < 32; ++i) {
+      result[i] ^= u[i];
+    }
+  }
+  return result;
+}
+
+std::string format_safety_number_blocks(const std::string& digits60) {
+  std::string clean;
+  clean.reserve(60);
+  for (char ch : digits60) {
+    if (std::isdigit(static_cast<unsigned char>(ch))) {
+      clean.push_back(ch);
+    }
+  }
+  if (clean.empty()) return "";
+  std::string out;
+  out.reserve(clean.size() + 12);
+  for (size_t i = 0; i < clean.size(); ++i) {
+    if (i > 0 && (i % 5) == 0) {
+      out.push_back(((i / 5) % 4 == 0) ? '\n' : ' ');
+    }
+    out.push_back(clean[i]);
+  }
+  return out;
+}
+
+std::string compute_sticker_cache_digest(
+    const std::string& sticker_id,
+    const std::string& media_url) {
+  std::string joined = sticker_id + "|" + media_url;
+  std::vector<uint8_t> bytes(joined.begin(), joined.end());
+  auto hash = sha256(bytes);
+  return to_hex(hash.data(), hash.size());
+}
+
 }  // namespace telefam::core

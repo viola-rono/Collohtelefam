@@ -26,9 +26,21 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import io.ktor.server.websocket.DefaultWebSocketServerSession
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 @Serializable
 private data class GoogleTokenInfo(
@@ -141,6 +153,7 @@ fun Application.configureTelefamBackend(
     auditSink: TelefamAuditSink = InMemoryTelefamAuditSink(),
     store: TelefamAuthStoreAndRateLimiter = TelefamAuthStoreAndRateLimiter(security, auditSink),
     mediaSanitizer: TelefamMediaSanitizer = TelefamMediaSanitizer(),
+    stickerCatalogService: TelefamStickerCatalogService = TelefamStickerCatalogService(),
     googleVerifier: GoogleIdTokenVerifier = RemoteGoogleIdTokenVerifier(),
     appleVerifier: AppleIdentityTokenVerifier = RemoteAppleIdentityTokenVerifier(),
     otpDeliveryHook: (phoneE164: String, otpCode: String) -> Unit = { _, _ -> }
@@ -163,6 +176,18 @@ fun Application.configureTelefamBackend(
         encodeDefaults = true
     }
 
+    val wsConnectionsByUser = ConcurrentHashMap<String, CopyOnWriteArrayList<DefaultWebSocketServerSession>>()
+
+    suspend fun pushWsEventToUser(targetUserId: String, event: TelefamWsServerEvent) {
+        val sockets = wsConnectionsByUser[targetUserId] ?: return
+        val payload = jsonCodec.encodeToString(event)
+        for (ws in sockets) {
+            runCatching { ws.send(Frame.Text(payload)) }.onFailure {
+                sockets.remove(ws)
+            }
+        }
+    }
+
     install(DefaultHeaders) {
         header("X-Content-Type-Options", "nosniff")
         header("X-Frame-Options", "DENY")
@@ -172,6 +197,12 @@ fun Application.configureTelefamBackend(
     install(CallLogging)
     install(ContentNegotiation) {
         json(jsonCodec)
+    }
+    install(WebSockets) {
+        pingPeriod = 20.seconds
+        timeout = 30.seconds
+        maxFrameSize = 256L * 1024L
+        masking = false
     }
     install(RateLimit) {
         register(RateLimitName("telefam_auth")) {
@@ -1085,6 +1116,498 @@ fun Application.configureTelefamBackend(
                     plaintext = jsonCodec.encodeToString(updated)
                 )
                 call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            // ==================== E2EE (libsignal) & Chat Routes ====================
+
+            post("/api/v1/e2ee/keys/register") {
+                val routePath = "/api/v1/e2ee/keys/register"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:e2ee_reg", 30, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamRegisterE2eeKeysPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val result = store.registerE2eeKeys(active.userId, payload, fp) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(result)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/e2ee/keys/bundle") {
+                val routePath = "/api/v1/e2ee/keys/bundle"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:e2ee_bundle", 90, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamFetchE2eeBundlePayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val bundle = store.fetchE2eeBundle(active.userId, payload.targetUserId, fp) ?: run {
+                    call.respond(HttpStatusCode.NotFound, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(bundle)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/e2ee/backup/save") {
+                val routePath = "/api/v1/e2ee/backup/save"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:e2ee_bkp_save", 20, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamSaveE2eeBackupPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val saved = store.saveE2eeBackup(active.userId, payload, fp) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(saved)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/e2ee/backup/restore") {
+                val routePath = "/api/v1/e2ee/backup/restore"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:e2ee_bkp_rest", 20, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamRestoreE2eeBackupPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val backup = store.restoreE2eeBackup(active.userId, fp)
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(backup)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/chat/conversations/list") {
+                val routePath = "/api/v1/chat/conversations/list"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:chat_convs", 120, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamListConversationsPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val res = store.listConversationsForUser(active.userId, payload.cursor, payload.limit)
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(res)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/chat/messages/list") {
+                val routePath = "/api/v1/chat/messages/list"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:chat_msgs", 150, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamListMessagesPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val res = store.listMessagesForConversation(active.userId, payload.peerUserId, payload.afterEpochMs, payload.limit) ?: run {
+                    call.respond(HttpStatusCode.NotFound, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(res)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/chat/messages/send") {
+                val routePath = "/api/v1/chat/messages/send"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:chat_send", 180, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamSendChatMessagePayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                when (val outcome = store.sendEncryptedChatMessage(active.userId, payload, fp)) {
+                    is TelefamAuthStoreAndRateLimiter.SendChatResult.Success -> {
+                        val wire = outcome.message
+                        pushWsEventToUser(
+                            wire.recipientId,
+                            TelefamWsServerEvent(
+                                eventType = "MESSAGE",
+                                conversationId = wire.conversationId,
+                                senderId = wire.senderId,
+                                timestampEpochMs = wire.createdAtEpochMs,
+                                message = wire
+                            )
+                        )
+                        val encryptedResp = security.encryptEnvelope(
+                            aad = "$routePath|response|${fp.deviceFpHash}",
+                            plaintext = jsonCodec.encodeToString(wire)
+                        )
+                        call.respond(HttpStatusCode.OK, encryptedResp)
+                    }
+                    is TelefamAuthStoreAndRateLimiter.SendChatResult.Rejected -> {
+                        call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    }
+                }
+            }
+
+            post("/api/v1/chat/messages/receipt") {
+                val routePath = "/api/v1/chat/messages/receipt"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:chat_rcpt", 180, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamChatReceiptPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val res = store.markMessageReceipts(active.userId, payload.peerUserId, payload.messageIds, payload.receiptType)
+                if (res.updatedCount > 0) {
+                    pushWsEventToUser(
+                        payload.peerUserId,
+                        TelefamWsServerEvent(
+                            eventType = "RECEIPT",
+                            conversationId = store.canonicalConversationId(active.userId, payload.peerUserId),
+                            senderId = active.userId,
+                            receiptType = res.receiptType,
+                            messageIds = payload.messageIds,
+                            timestampEpochMs = res.timestampEpochMs
+                        )
+                    )
+                }
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(res)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/chat/preferences/update") {
+                val routePath = "/api/v1/chat/preferences/update"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:chat_prefs", 45, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamUpdateChatPrefsPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val updatedPrefs = store.updateConversationPreferences(active.userId, payload, fp) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(updatedPrefs)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/chat/history/media") {
+                val routePath = "/api/v1/chat/history/media"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:chat_hist", 60, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamChatMediaHistoryPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val active = store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val history = store.listChatMediaHistory(active.userId, payload.peerUserId, payload.filterKind) ?: run {
+                    call.respond(HttpStatusCode.NotFound, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(history)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+
+            post("/api/v1/stickers/catalog") {
+                val routePath = "/api/v1/stickers/catalog"
+                val envelope = call.receive<TelefamEncryptedEnvelope>()
+                val fp = store.assessFingerprints(call.request.origin.remoteAddress, envelope.deviceFingerprintHash)
+                if (fp.isBlocked || !store.checkSlidingWindowRateLimit("ip:${fp.ipHash}:stickers", 120, 60_000L)) {
+                    call.respond(HttpStatusCode.TooManyRequests, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val decrypted = security.decryptEnvelope(envelope, routePath) ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val payload = runCatching { jsonCodec.decodeFromString<TelefamStickerCatalogPayload>(decrypted) }.getOrNull() ?: run {
+                    call.respond(HttpStatusCode.BadRequest, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                store.resolveActiveSession(payload.sessionToken, fp) ?: run {
+                    call.respond(HttpStatusCode.Unauthorized, TelefamSanitizedErrorResponse("GENERIC_ERROR", sanitizedErrorMsg))
+                    return@post
+                }
+                val catalog = stickerCatalogService.queryCatalog(
+                    categoryRaw = payload.category,
+                    queryRaw = payload.query,
+                    cursorRaw = payload.cursor,
+                    limitRaw = payload.limit
+                )
+                val encryptedResp = security.encryptEnvelope(
+                    aad = "$routePath|response|${fp.deviceFpHash}",
+                    plaintext = jsonCodec.encodeToString(catalog)
+                )
+                call.respond(HttpStatusCode.OK, encryptedResp)
+            }
+        }
+
+        // ==================== Real-Time WebSocket Channel ====================
+        webSocket("/ws/v1/chat") {
+            var authedUserId: String? = null
+            var authedFp: TelefamFingerprintAssessment? = null
+            try {
+                for (frame in incoming) {
+                    if (frame !is Frame.Text) continue
+                    val raw = frame.readText()
+                    if (authedUserId == null) {
+                        val hello = runCatching { jsonCodec.decodeFromString<TelefamWsAuthHello>(raw) }.getOrNull()
+                        if (hello == null || hello.type != "AUTH") {
+                            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "AUTH_REQUIRED"))
+                            break
+                        }
+                        val fp = store.assessFingerprints(call.request.origin.remoteAddress, hello.deviceFingerprintHash)
+                        val active = store.resolveActiveSession(hello.sessionToken, fp)
+                        if (fp.isBlocked || active == null) {
+                            send(Frame.Text(jsonCodec.encodeToString(TelefamWsServerEvent(eventType = "ERROR"))))
+                            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "UNAUTHORIZED"))
+                            break
+                        }
+                        authedUserId = active.userId
+                        authedFp = fp
+                        wsConnectionsByUser.computeIfAbsent(active.userId) { CopyOnWriteArrayList() }.add(this)
+                        store.markUserOnline(active.userId, true)
+                        send(
+                            Frame.Text(
+                                jsonCodec.encodeToString(
+                                    TelefamWsServerEvent(
+                                        eventType = "AUTH_OK",
+                                        senderId = active.userId,
+                                        timestampEpochMs = System.currentTimeMillis()
+                                    )
+                                )
+                            )
+                        )
+                        continue
+                    }
+
+                    val userId = authedUserId ?: continue
+                    val fp = authedFp ?: continue
+                    val action = runCatching { jsonCodec.decodeFromString<TelefamWsClientAction>(raw) }.getOrNull() ?: continue
+                    when (action.type.uppercase()) {
+                        "TYPING" -> {
+                            val peerId = action.peerUserId ?: continue
+                            if (store.canTransmitTypingIndicator(userId, peerId)) {
+                                pushWsEventToUser(
+                                    peerId,
+                                    TelefamWsServerEvent(
+                                        eventType = "TYPING",
+                                        conversationId = store.canonicalConversationId(userId, peerId),
+                                        senderId = userId,
+                                        isTyping = action.isTyping ?: true,
+                                        timestampEpochMs = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                        }
+                        "RECEIPT" -> {
+                            val peerId = action.peerUserId ?: continue
+                            val ids = action.messageIds.orEmpty()
+                            val res = store.markMessageReceipts(userId, peerId, ids, action.receiptType ?: "READ")
+                            if (res.updatedCount > 0) {
+                                pushWsEventToUser(
+                                    peerId,
+                                    TelefamWsServerEvent(
+                                        eventType = "RECEIPT",
+                                        conversationId = store.canonicalConversationId(userId, peerId),
+                                        senderId = userId,
+                                        receiptType = res.receiptType,
+                                        messageIds = ids,
+                                        timestampEpochMs = res.timestampEpochMs
+                                    )
+                                )
+                            }
+                        }
+                        "SEND_MESSAGE" -> {
+                            val peerId = action.peerUserId ?: continue
+                            val ct = action.ciphertextB64 ?: continue
+                            val payload = TelefamSendChatMessagePayload(
+                                sessionToken = "",
+                                deviceFingerprintHash = fp.deviceFpHash,
+                                clientMessageId = action.clientMessageId.orEmpty(),
+                                recipientUserId = peerId,
+                                ciphertextType = action.ciphertextType ?: 3,
+                                ciphertextB64 = ct,
+                                senderDeviceId = 1,
+                                replyToMessageId = action.replyToMessageId,
+                                contentKind = action.contentKind ?: "TEXT"
+                            )
+                            val outcome = store.sendEncryptedChatMessage(userId, payload, fp)
+                            if (outcome is TelefamAuthStoreAndRateLimiter.SendChatResult.Success) {
+                                val wire = outcome.message
+                                val event = TelefamWsServerEvent(
+                                    eventType = "MESSAGE",
+                                    conversationId = wire.conversationId,
+                                    senderId = wire.senderId,
+                                    timestampEpochMs = wire.createdAtEpochMs,
+                                    message = wire
+                                )
+                                pushWsEventToUser(wire.recipientId, event)
+                                pushWsEventToUser(wire.senderId, event)
+                            }
+                        }
+                        "PING" -> {
+                            send(
+                                Frame.Text(
+                                    jsonCodec.encodeToString(
+                                        TelefamWsServerEvent(
+                                            eventType = "PRESENCE",
+                                            senderId = userId,
+                                            isOnline = true,
+                                            timestampEpochMs = System.currentTimeMillis()
+                                        )
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+            } finally {
+                val uid = authedUserId
+                if (uid != null) {
+                    wsConnectionsByUser[uid]?.remove(this)
+                    store.markUserOnline(uid, false)
+                }
             }
         }
     }
