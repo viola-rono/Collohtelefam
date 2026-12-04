@@ -34,6 +34,9 @@ public enum TelefamHomeOverlay: String, Sendable, Equatable {
     case none
     case privacySettings
     case themesAndBubbles
+    case individualChat
+    case chatMediaHistory
+    case chatVerifyEncryption
 }
 
 @MainActor
@@ -87,22 +90,52 @@ public final class TelefamAuthViewModel: ObservableObject {
     @Published public var privacySettings: TelefamPrivacySettingsDto = TelefamPrivacySettingsDto()
     @Published public var appearanceSettings: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto()
 
+    @Published public var conversations: [TelefamConversationUiItem] = []
+    @Published public var activeChatPeer: TelefamContactSummaryDto? = nil
+    @Published public var activeChatMessages: [TelefamChatMessageItem] = []
+    @Published public var activeChatMediaHistory: [TelefamChatMessageItem] = []
+    @Published public var isPeerTyping: Bool = false
+    @Published public var wsConnectionState: TelefamWsConnectionState = .disconnected
+    @Published public var activeSafetyNumber: TelefamSafetyNumberSummary? = nil
+
+    @Published public var stickerCategory: String = "STICKER"
+    @Published public var stickerSearchQuery: String = ""
+    @Published public var stickerItems: [TelefamStickerItemDto] = []
+    @Published public var stickerCachedBytesById: [String: Data] = [:]
+    @Published public var isStickersLoading: Bool = false
+    @Published public var isStickersLoadingMore: Bool = false
+    @Published public var hasMoreStickers: Bool = false
+
     private let authApi: TelefamAuthApi
     private let cooldownStore: TelefamCooldownStore
     private let sessionStorage: TelefamSessionStorage
     private let profileStore: TelefamProfileStoreApi
     private let appleCoordinator: TelefamAppleSignInCoordinator
+    private let cryptoEngine: TelefamCryptoChatEngine
+    private let chatStore: TelefamChatStore
+    private let stickerStore: TelefamStickerStore
+    private let wsClient: TelefamWebSocketClient
+
+    private var stickerNextCursor: String? = nil
     private var tickerTask: Task<Void, Never>?
     private var contactsSearchTask: Task<Void, Never>?
     private var contactsLoadTask: Task<Void, Never>?
+    private var stickerSearchTask: Task<Void, Never>?
+    private var sessionRefreshLoopTask: Task<Void, Never>?
+    private var peerTypingClearTask: Task<Void, Never>?
     private var networkObserverId: UUID?
+    private var sessionObserverId: UUID?
 
     public init(
         authApi: TelefamAuthApi = TelefamEncryptedApiClient(),
         cooldownStore: TelefamCooldownStore = TelefamCooldownStore(),
         sessionStorage: TelefamSessionStorage = TelefamEncryptedSessionStore(),
         profileStore: TelefamProfileStoreApi? = nil,
-        appleCoordinator: TelefamAppleSignInCoordinator = TelefamAppleSignInCoordinator()
+        appleCoordinator: TelefamAppleSignInCoordinator = TelefamAppleSignInCoordinator(),
+        cryptoEngine: TelefamCryptoChatEngine? = nil,
+        chatStore: TelefamChatStore? = nil,
+        stickerStore: TelefamStickerStore? = nil,
+        wsClient: TelefamWebSocketClient? = nil
     ) {
         let detected = TelefamCountryDetector.detect()
         self.selectedCountry = detected
@@ -112,12 +145,50 @@ public final class TelefamAuthViewModel: ObservableObject {
         self.sessionStorage = sessionStorage
         self.profileStore = profileStore ?? TelefamProfileStore(authApi: authApi, sessionStorage: sessionStorage)
         self.appleCoordinator = appleCoordinator
+        let resolvedCrypto = cryptoEngine ?? TelefamCryptoChatEngine(authApi: authApi)
+        self.cryptoEngine = resolvedCrypto
+        self.chatStore = chatStore ?? TelefamChatStore(
+            authApi: authApi,
+            sessionStorage: sessionStorage,
+            cryptoEngine: resolvedCrypto
+        )
+        self.stickerStore = stickerStore ?? TelefamStickerStore(authApi: authApi)
+        self.wsClient = wsClient ?? TelefamWebSocketClient(authApi: authApi)
 
         self.networkObserverId = TelefamNetworkMonitor.shared.addObserver { [weak self] connected in
             guard connected else { return }
             Task { @MainActor [weak self] in
                 self?.syncPendingOnResume()
             }
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            let obsId = await TelefamSessionRefreshCoordinator.shared.addSessionUpdateObserver { [weak self] rotated in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.session = rotated
+                    let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+                    await self.wsClient.updateCredentials(
+                        sessionToken: rotated.sessionToken,
+                        deviceFpHash: fpHash
+                    )
+                }
+            }
+            self.sessionObserverId = obsId
+
+            await self.wsClient.setHandlers(
+                onStateChange: { [weak self] state in
+                    Task { @MainActor [weak self] in
+                        self?.wsConnectionState = state
+                    }
+                },
+                onEvent: { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        await self?.handleIncomingWebSocketEvent(event)
+                    }
+                }
+            )
         }
 
         restoreEncryptedSessionOnLaunch()
@@ -127,6 +198,17 @@ public final class TelefamAuthViewModel: ObservableObject {
         if let id = networkObserverId {
             TelefamNetworkMonitor.shared.removeObserver(id)
         }
+        if let id = sessionObserverId {
+            Task {
+                await TelefamSessionRefreshCoordinator.shared.removeSessionUpdateObserver(id)
+            }
+        }
+        tickerTask?.cancel()
+        contactsSearchTask?.cancel()
+        contactsLoadTask?.cancel()
+        stickerSearchTask?.cancel()
+        sessionRefreshLoopTask?.cancel()
+        peerTypingClearTask?.cancel()
     }
 
     private func restoreEncryptedSessionOnLaunch() {
@@ -144,20 +226,33 @@ public final class TelefamAuthViewModel: ObservableObject {
                 let cachedBundle = await profileStore.loadCachedSettings(userId: cached.userId)
                 privacySettings = cachedBundle.privacy
                 appearanceSettings = cachedBundle.appearance
+                let cachedConvs = await chatStore.loadCachedConversations(ownerUserId: cached.userId)
+                conversations = cachedConvs
                 step = .authenticated
                 isInitializing = false
+                startPeriodicSessionRefreshLoop()
                 await resolveProfileMedia(seeded)
+                await prefetchContactMediaIds(cachedConvs.compactMap(\.peerProfile.avatarMediaId))
+
+                var activeSession = cached
                 if !cached.refreshToken.isEmpty && nowMs + 120_000 >= cached.expiresAtEpochMs {
-                    await refreshSessionSilently(cached)
+                    if let refreshed = await refreshSessionSilently(cached) {
+                        activeSession = refreshed
+                    } else if step != .authenticated {
+                        return
+                    }
                 }
+
                 _ = await profileStore.syncPendingOperations()
-                if let synced = await profileStore.loadCachedProfile(userId: cached.userId) {
+                if let synced = await profileStore.loadCachedProfile(userId: activeSession.userId) {
                     profile = synced
                     await resolveProfileMedia(synced)
                 }
-                let refreshedBundle = await profileStore.refreshSettings(userId: cached.userId)
+                let refreshedBundle = await profileStore.refreshSettings(userId: activeSession.userId)
                 privacySettings = refreshedBundle.privacy
                 appearanceSettings = refreshedBundle.appearance
+
+                await bootstrapChatAndRealtime(session: activeSession)
             } else {
                 if cached != nil {
                     await sessionStorage.clearSession()
@@ -172,13 +267,42 @@ public final class TelefamAuthViewModel: ObservableObject {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         guard nowMs + 120_000 >= currentSession.expiresAtEpochMs else { return }
         Task {
-            await refreshSessionSilently(currentSession)
+            _ = await refreshSessionSilently(currentSession)
+        }
+    }
+
+    private func startPeriodicSessionRefreshLoop() {
+        sessionRefreshLoopTask?.cancel()
+        sessionRefreshLoopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 240_000_000_000)
+                if Task.isCancelled { break }
+                guard let self, self.step == .authenticated, let curr = self.session else { continue }
+                _ = await self.refreshSessionSilently(curr)
+            }
         }
     }
 
     public func syncPendingOnResume() {
-        guard let userId = session?.userId else { return }
+        guard let currentSession = session else { return }
+        let userId = currentSession.userId
         Task {
+            let outcome = await TelefamSessionRefreshCoordinator.shared.ensureValidAccessToken(
+                sessionStorage: sessionStorage,
+                authApi: authApi
+            )
+            var activeSession = currentSession
+            switch outcome {
+            case .valid(let latest):
+                session = latest
+                activeSession = latest
+            case .unauthorized:
+                await handleUnauthorizedSessionExpiration(userId: userId)
+                return
+            case .transientFailure:
+                break
+            }
+
             _ = await profileStore.syncPendingOperations()
             let refreshedBundle = await profileStore.refreshSettings(userId: userId)
             privacySettings = refreshedBundle.privacy
@@ -198,6 +322,25 @@ public final class TelefamAuthViewModel: ObservableObject {
                 let ids = ([fresh.avatarMediaId].compactMap { $0 }) + fresh.backgroundMediaIds
                 await prefetchContactMediaIds(ids)
             }
+
+            _ = await chatStore.syncPendingChatOps()
+            let refreshedConvs = await chatStore.refreshConversations(ownerUserId: userId)
+            conversations = refreshedConvs
+            await prefetchContactMediaIds(refreshedConvs.compactMap(\.peerProfile.avatarMediaId))
+
+            if let peer = activeChatPeer {
+                let msgs = await chatStore.refreshConversationMessages(
+                    ownerUserId: userId,
+                    peerProfile: peer,
+                    readReceiptEnabled: privacySettings.readReceipt
+                )
+                if activeChatPeer?.userId == peer.userId {
+                    activeChatMessages = msgs
+                }
+            }
+
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            await wsClient.connect(sessionToken: activeSession.sessionToken, deviceFpHash: fpHash)
         }
     }
 
@@ -391,31 +534,418 @@ public final class TelefamAuthViewModel: ObservableObject {
         backgroundDataByKey = nextMap
     }
 
-    private func refreshSessionSilently(_ currentSession: TelefamAuthSessionResponseDto) async {
-        guard !currentSession.refreshToken.isEmpty else { return }
-        let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-        let result = await authApi.refreshSession(
-            refreshToken: currentSession.refreshToken,
-            deviceFpHash: fpHash
+    @discardableResult
+    private func refreshSessionSilently(_ currentSession: TelefamAuthSessionResponseDto) async -> TelefamAuthSessionResponseDto? {
+        guard !currentSession.refreshToken.isEmpty else { return nil }
+        let outcome = await TelefamSessionRefreshCoordinator.shared.ensureValidAccessToken(
+            sessionStorage: sessionStorage,
+            authApi: authApi
         )
-        switch result {
-        case .success(let rotated):
-            await sessionStorage.saveSession(rotated)
+        switch outcome {
+        case .valid(let rotated):
             session = rotated
+            return rotated
+        case .unauthorized:
+            await handleUnauthorizedSessionExpiration(userId: currentSession.userId)
+            return nil
+        case .transientFailure:
+            return nil
+        }
+    }
 
-        case .failure(let err):
-            switch err {
-            case .unauthorized:
-                await profileStore.clearProfileCache(userId: currentSession.userId)
-                await sessionStorage.clearSession()
-                session = nil
-                profile = nil
-                avatarData = nil
-                backgroundDataByKey = [:]
-                step = .phoneEntry
-                activeHomeTab = .chats
-            case .noInternet, .genericError, .cooldownActive:
-                break
+    private func handleUnauthorizedSessionExpiration(userId: String) async {
+        sessionRefreshLoopTask?.cancel()
+        sessionRefreshLoopTask = nil
+        await wsClient.disconnect()
+        await profileStore.clearProfileCache(userId: userId)
+        await chatStore.clearChatCache(ownerUserId: userId)
+        await stickerStore.clearStickerCache()
+        await sessionStorage.clearSession()
+        session = nil
+        profile = nil
+        avatarData = nil
+        backgroundDataByKey = [:]
+        conversations = []
+        activeChatPeer = nil
+        activeChatMessages = []
+        activeChatMediaHistory = []
+        isPeerTyping = false
+        activeSafetyNumber = nil
+        activeHomeOverlay = .none
+        step = .phoneEntry
+        activeHomeTab = .chats
+    }
+
+    private func bootstrapChatAndRealtime(session activeSession: TelefamAuthSessionResponseDto) async {
+        let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+        _ = await cryptoEngine.ensureInitializedAndBackedUp(session: activeSession, deviceFpHash: fpHash)
+        await stickerStore.prefetchDefaultStickersSilently(session: activeSession, deviceFpHash: fpHash)
+        _ = await chatStore.syncPendingChatOps()
+        let refreshedConvs = await chatStore.refreshConversations(ownerUserId: activeSession.userId)
+        conversations = refreshedConvs
+        await prefetchContactMediaIds(refreshedConvs.compactMap(\.peerProfile.avatarMediaId))
+        await wsClient.connect(sessionToken: activeSession.sessionToken, deviceFpHash: fpHash)
+    }
+
+    private func handleIncomingWebSocketEvent(_ event: TelefamWsServerEventDto) async {
+        guard let ownerId = session?.userId else { return }
+        let eventType = event.eventType.uppercased()
+        if eventType == "TYPING" {
+            if let senderId = event.senderId, senderId == activeChatPeer?.userId {
+                let typingNow = event.isTyping == true
+                isPeerTyping = typingNow
+                peerTypingClearTask?.cancel()
+                if typingNow {
+                    peerTypingClearTask = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        if !Task.isCancelled {
+                            self?.isPeerTyping = false
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        let activePeerId = activeChatPeer?.userId
+        if let affectedPeer = await chatStore.handleIncomingWebSocketEvent(
+            ownerUserId: ownerId,
+            event: event,
+            activeChatPeerId: activePeerId,
+            readReceiptEnabled: privacySettings.readReceipt
+        ) {
+            let updatedConvs = await chatStore.loadCachedConversations(ownerUserId: ownerId)
+            conversations = updatedConvs
+            await prefetchContactMediaIds(updatedConvs.compactMap(\.peerProfile.avatarMediaId))
+
+            if activeChatPeer?.userId == affectedPeer {
+                isPeerTyping = false
+                activeChatMessages = await chatStore.loadCachedMessages(ownerUserId: ownerId, peerUserId: affectedPeer)
+            }
+        }
+    }
+
+    // MARK: - Individual Chat, Stickers & E2EE
+
+    public func openChatWithUser(_ contact: TelefamContactSummaryDto) {
+        guard let ownerId = session?.userId else { return }
+        selectedUserProfile = nil
+        connectionsSheetType = nil
+        activeChatPeer = contact
+        isPeerTyping = false
+        activeSafetyNumber = nil
+        activeHomeTab = .chats
+        activeHomeOverlay = .individualChat
+
+        Task {
+            if let avId = contact.avatarMediaId {
+                await prefetchContactMediaIds([avId])
+            }
+            let cached = await chatStore.loadCachedMessages(ownerUserId: ownerId, peerUserId: contact.userId)
+            if activeChatPeer?.userId == contact.userId {
+                activeChatMessages = cached
+            }
+            if stickerItems.isEmpty {
+                await loadStickersPage(reset: true)
+            }
+
+            let refreshed = await chatStore.refreshConversationMessages(
+                ownerUserId: ownerId,
+                peerProfile: contact,
+                readReceiptEnabled: privacySettings.readReceipt
+            )
+            if activeChatPeer?.userId == contact.userId {
+                activeChatMessages = refreshed
+            }
+            conversations = await chatStore.loadCachedConversations(ownerUserId: ownerId)
+
+            let unreadIncomingIds = refreshed.filter { !$0.isOutgoing && $0.readAtEpochMs == nil }.map(\.messageId)
+            if !unreadIncomingIds.isEmpty && privacySettings.readReceipt {
+                await wsClient.sendReceipt(peerUserId: contact.userId, messageIds: unreadIncomingIds, receiptType: "READ")
+            }
+        }
+    }
+
+    public func openPeerProfileFromChat() {
+        guard let peer = activeChatPeer else { return }
+        activeHomeOverlay = .none
+        openUserProfile(peer)
+    }
+
+    public func closeIndividualChat() {
+        if let peerId = activeChatPeer?.userId {
+            Task {
+                await wsClient.sendTyping(peerUserId: peerId, isTyping: false)
+            }
+        }
+        peerTypingClearTask?.cancel()
+        isPeerTyping = false
+        activeChatPeer = nil
+        activeChatMessages = []
+        activeChatMediaHistory = []
+        activeSafetyNumber = nil
+        activeHomeOverlay = .none
+    }
+
+    public func sendChatText(_ rawText: String, replyTo: TelefamChatMessageItem? = nil) {
+        guard let ownerId = session?.userId, let peer = activeChatPeer else { return }
+        let clean = TelefamClientProfileSanitizer.sanitizeChatMessageText(rawText)
+        guard !clean.isEmpty else { return }
+
+        let replySender: String? = replyTo.map { target in
+            target.senderId == ownerId
+                ? (profile?.displayName ?? "You")
+                : (peer.relation.nickname?.isEmpty == false ? (peer.relation.nickname ?? peer.displayName) : peer.displayName)
+        }
+        let replyPreview: String? = replyTo.map { target in
+            target.text.isEmpty ? (target.stickerTitle ?? target.contentKind) : target.text
+        }
+
+        let payload = TelefamDecryptedChatPayloadDto(
+            text: clean,
+            contentKind: "TEXT",
+            replyToMessageId: replyTo?.messageId,
+            replyPreviewText: replyPreview,
+            replySenderName: replySender
+        )
+
+        Task {
+            _ = await chatStore.sendMessageOfflineFirst(
+                ownerUserId: ownerId,
+                peerProfile: peer,
+                payload: payload
+            )
+            await wsClient.sendTyping(peerUserId: peer.userId, isTyping: false)
+            if activeChatPeer?.userId == peer.userId {
+                activeChatMessages = await chatStore.loadCachedMessages(ownerUserId: ownerId, peerUserId: peer.userId)
+            }
+            conversations = await chatStore.loadCachedConversations(ownerUserId: ownerId)
+        }
+    }
+
+    public func sendChatSticker(_ sticker: TelefamStickerItemDto, replyTo: TelefamChatMessageItem? = nil) {
+        guard let ownerId = session?.userId, let peer = activeChatPeer else { return }
+        let replySender: String? = replyTo.map { target in
+            target.senderId == ownerId
+                ? (profile?.displayName ?? "You")
+                : (peer.relation.nickname?.isEmpty == false ? (peer.relation.nickname ?? peer.displayName) : peer.displayName)
+        }
+        let replyPreview: String? = replyTo.map { target in
+            target.text.isEmpty ? (target.stickerTitle ?? target.contentKind) : target.text
+        }
+        let contentKind = ["STICKER", "GIF", "CLIP", "EMOJI"].contains(sticker.category.uppercased())
+            ? sticker.category.uppercased()
+            : "STICKER"
+
+        let payload = TelefamDecryptedChatPayloadDto(
+            text: sticker.title.isEmpty ? sticker.emoji : sticker.title,
+            contentKind: contentKind,
+            stickerId: sticker.stickerId,
+            stickerUrl: sticker.mediaUrl,
+            stickerTitle: sticker.title,
+            stickerEmoji: sticker.emoji,
+            replyToMessageId: replyTo?.messageId,
+            replyPreviewText: replyPreview,
+            replySenderName: replySender
+        )
+
+        Task {
+            _ = await chatStore.sendMessageOfflineFirst(
+                ownerUserId: ownerId,
+                peerProfile: peer,
+                payload: payload
+            )
+            if activeChatPeer?.userId == peer.userId {
+                activeChatMessages = await chatStore.loadCachedMessages(ownerUserId: ownerId, peerUserId: peer.userId)
+            }
+            conversations = await chatStore.loadCachedConversations(ownerUserId: ownerId)
+        }
+    }
+
+    public func sendGreetingSticker() {
+        let greeting = stickerItems.first(where: { $0.stickerId == "stk_fox_wave" })
+            ?? TelefamStickerStore.fallbackBuiltinStickers().first(where: { $0.stickerId == "stk_fox_wave" })
+            ?? TelefamStickerItemDto(
+                stickerId: "stk_fox_wave",
+                category: "STICKER",
+                title: "Hello Wave",
+                mood: "happy",
+                emoji: "🦊",
+                mediaUrl: "https://open-mood-sticker-atlas.lovable.app/assets/stickers/fox_wave.webp"
+            )
+        sendChatSticker(greeting, replyTo: nil)
+    }
+
+    public func retryChatMessage(_ messageId: String) {
+        guard let ownerId = session?.userId, let peer = activeChatPeer else { return }
+        Task {
+            await chatStore.retryFailedMessage(
+                ownerUserId: ownerId,
+                peerProfile: peer,
+                messageId: messageId
+            )
+            if activeChatPeer?.userId == peer.userId {
+                activeChatMessages = await chatStore.loadCachedMessages(ownerUserId: ownerId, peerUserId: peer.userId)
+            }
+            conversations = await chatStore.loadCachedConversations(ownerUserId: ownerId)
+        }
+    }
+
+    public func onChatTypingChange(_ isTyping: Bool) {
+        guard let peerId = activeChatPeer?.userId else { return }
+        guard privacySettings.typingIndicators != "NOBODY" else { return }
+        Task {
+            await wsClient.sendTyping(peerUserId: peerId, isTyping: isTyping)
+        }
+    }
+
+    public func openChatMediaHistory() {
+        guard let ownerId = session?.userId, let peer = activeChatPeer else { return }
+        activeHomeOverlay = .chatMediaHistory
+        Task {
+            activeChatMediaHistory = await chatStore.listMediaLinksDocsLocal(
+                ownerUserId: ownerId,
+                peerUserId: peer.userId
+            )
+        }
+    }
+
+    public func updateChatMuteDuration(_ durationSeconds: Int64) {
+        guard let ownerId = session?.userId, let peer = activeChatPeer else { return }
+        Task {
+            await chatStore.updateChatPreferencesOfflineFirst(
+                ownerUserId: ownerId,
+                peerProfile: peer,
+                muteDurationSeconds: durationSeconds,
+                disappearingTtlSeconds: nil
+            )
+            conversations = await chatStore.loadCachedConversations(ownerUserId: ownerId)
+        }
+    }
+
+    public func updateChatDisappearingTtl(_ ttlSeconds: Int64) {
+        guard let ownerId = session?.userId, let peer = activeChatPeer else { return }
+        Task {
+            await chatStore.updateChatPreferencesOfflineFirst(
+                ownerUserId: ownerId,
+                peerProfile: peer,
+                muteDurationSeconds: nil,
+                disappearingTtlSeconds: ttlSeconds
+            )
+            conversations = await chatStore.loadCachedConversations(ownerUserId: ownerId)
+        }
+    }
+
+    public func openVerifyE2ee() {
+        guard let activeSession = session, let peer = activeChatPeer else { return }
+        activeHomeOverlay = .chatVerifyEncryption
+        Task {
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let summary = await cryptoEngine.computeSafetyNumber(
+                session: activeSession,
+                deviceFpHash: fpHash,
+                peerUserId: peer.userId
+            )
+            if activeChatPeer?.userId == peer.userId {
+                activeSafetyNumber = summary
+            }
+        }
+    }
+
+    public func togglePeerSafetyVerified() {
+        guard let ownerId = session?.userId,
+              let peer = activeChatPeer,
+              let current = activeSafetyNumber else { return }
+        let nextVerified = !current.isVerified
+        Task {
+            await cryptoEngine.setPeerSafetyVerified(
+                ownerUserId: ownerId,
+                peerUserId: peer.userId,
+                digits60: current.digits60,
+                verified: nextVerified
+            )
+            activeSafetyNumber = TelefamSafetyNumberSummary(
+                peerUserId: current.peerUserId,
+                digits60: current.digits60,
+                formattedBlocks: current.formattedBlocks,
+                isVerified: nextVerified
+            )
+        }
+    }
+
+    public func selectStickerCategory(_ category: String) {
+        let normalized = category.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if stickerCategory == normalized && !stickerItems.isEmpty { return }
+        stickerCategory = normalized
+        stickerItems = []
+        stickerNextCursor = nil
+        hasMoreStickers = false
+        Task {
+            await loadStickersPage(reset: true)
+        }
+    }
+
+    public func updateStickerSearchQuery(_ query: String) {
+        stickerSearchQuery = query
+        stickerSearchTask?.cancel()
+        stickerSearchTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            await loadStickersPage(reset: true)
+        }
+    }
+
+    public func loadMoreStickers() {
+        guard !isStickersLoading && !isStickersLoadingMore && hasMoreStickers else { return }
+        Task {
+            await loadStickersPage(reset: false)
+        }
+    }
+
+    private func loadStickersPage(reset: Bool) async {
+        let category = stickerCategory
+        let query = stickerSearchQuery
+        let cursor = reset ? nil : stickerNextCursor
+        isStickersLoading = reset
+        isStickersLoadingMore = !reset
+
+        let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+        let resp = await stickerStore.loadCatalogPage(
+            session: session,
+            deviceFpHash: fpHash,
+            category: category,
+            query: query,
+            cursor: cursor,
+            limit: 24
+        )
+        let merged: [TelefamStickerItemDto]
+        if reset {
+            merged = resp.items
+        } else {
+            var seen = Set(stickerItems.map(\.stickerId))
+            var combined = stickerItems
+            for item in resp.items where !seen.contains(item.stickerId) {
+                seen.insert(item.stickerId)
+                combined.append(item)
+            }
+            merged = combined
+        }
+        stickerItems = merged
+        stickerNextCursor = resp.nextCursor
+        hasMoreStickers = resp.hasMore
+        isStickersLoading = false
+        isStickersLoadingMore = false
+
+        for item in merged.prefix(12) {
+            requestStickerPreviewBytes(item)
+        }
+    }
+
+    public func requestStickerPreviewBytes(_ sticker: TelefamStickerItemDto) {
+        if stickerCachedBytesById[sticker.stickerId] != nil { return }
+        Task {
+            if let data = await stickerStore.loadOrFetchStickerBytes(item: sticker) {
+                stickerCachedBytesById[sticker.stickerId] = data
             }
         }
     }
@@ -696,6 +1226,9 @@ public final class TelefamAuthViewModel: ObservableObject {
                     if selectedUserProfile?.userId == resp.targetProfile.userId {
                         selectedUserProfile = nil
                     }
+                    if activeChatPeer?.userId == resp.targetProfile.userId {
+                        activeChatPeer = resp.targetProfile
+                    }
                 } else {
                     applyUpdatedContact(resp.targetProfile)
                 }
@@ -721,6 +1254,9 @@ public final class TelefamAuthViewModel: ObservableObject {
         connectionsItems = connectionsItems.map { $0.userId == updated.userId ? updated : $0 }
         if selectedUserProfile?.userId == updated.userId {
             selectedUserProfile = updated
+        }
+        if activeChatPeer?.userId == updated.userId {
+            activeChatPeer = updated
         }
     }
 
@@ -925,6 +1461,8 @@ public final class TelefamAuthViewModel: ObservableObject {
                 let syncedBundle = await profileStore.refreshSettings(userId: authSession.userId)
                 privacySettings = syncedBundle.privacy
                 appearanceSettings = syncedBundle.appearance
+                startPeriodicSessionRefreshLoop()
+                await bootstrapChatAndRealtime(session: authSession)
 
             case .failure(let err):
                 isLoading = false
@@ -969,6 +1507,8 @@ public final class TelefamAuthViewModel: ObservableObject {
                     let syncedBundle = await profileStore.refreshSettings(userId: authSession.userId)
                     privacySettings = syncedBundle.privacy
                     appearanceSettings = syncedBundle.appearance
+                    startPeriodicSessionRefreshLoop()
+                    await bootstrapChatAndRealtime(session: authSession)
 
                 case .failure(let err):
                     isLoading = false
@@ -987,10 +1527,19 @@ public final class TelefamAuthViewModel: ObservableObject {
 
     public func signOut() {
         let current = session
+        sessionRefreshLoopTask?.cancel()
+        sessionRefreshLoopTask = nil
+        peerTypingClearTask?.cancel()
+        peerTypingClearTask = nil
+        stickerSearchTask?.cancel()
+        stickerSearchTask = nil
         Task {
+            await wsClient.disconnect()
             if let current {
                 await profileStore.clearProfileCache(userId: current.userId)
+                await chatStore.clearChatCache(ownerUserId: current.userId)
             }
+            await stickerStore.clearStickerCache()
             if let current, !current.sessionToken.isEmpty {
                 let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
                 await authApi.logout(
@@ -1038,6 +1587,19 @@ public final class TelefamAuthViewModel: ObservableObject {
             activeHomeOverlay = .none
             privacySettings = TelefamPrivacySettingsDto()
             appearanceSettings = TelefamAppearanceSettingsDto()
+            conversations = []
+            activeChatPeer = nil
+            activeChatMessages = []
+            activeChatMediaHistory = []
+            isPeerTyping = false
+            wsConnectionState = .disconnected
+            activeSafetyNumber = nil
+            stickerItems = []
+            stickerCachedBytesById = [:]
+            stickerSearchQuery = ""
+            stickerCategory = "STICKER"
+            hasMoreStickers = false
+            stickerNextCursor = nil
         }
     }
 

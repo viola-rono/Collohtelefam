@@ -9,8 +9,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import com.telefam.tele.app.core.TelefamNativeCore
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -137,6 +143,105 @@ class TelefamEncryptedSessionStore(
     override suspend fun saveThemeMode(mode: TelefamThemeMode) {
         context.telefamSecureSessionDataStore.edit { prefs ->
             prefs[themeModeKey] = mode.name
+        }
+    }
+}
+
+sealed class TelefamSessionRefreshOutcome {
+    data class Valid(val session: TelefamAuthSessionResponseDto) : TelefamSessionRefreshOutcome()
+    data object Unauthorized : TelefamSessionRefreshOutcome()
+    data object TransientFailure : TelefamSessionRefreshOutcome()
+}
+
+/**
+ * Serializes refresh-token rotation across ViewModel, ProfileRepository, ChatRepository,
+ * and WorkManager in the same process so concurrent callers never reuse a rotated refresh token.
+ */
+object TelefamSessionRefreshCoordinator {
+    private val userMutexes = ConcurrentHashMap<String, Mutex>()
+    private val _sessionUpdates = MutableSharedFlow<TelefamAuthSessionResponseDto>(extraBufferCapacity = 16)
+    val sessionUpdates: SharedFlow<TelefamAuthSessionResponseDto> = _sessionUpdates.asSharedFlow()
+
+    private fun mutexFor(userId: String): Mutex = userMutexes.computeIfAbsent(userId) { Mutex() }
+
+    suspend fun ensureValidAccessToken(
+        sessionStorage: TelefamSessionStorage,
+        authApi: TelefamAuthApi,
+        deviceFpHashProvider: suspend () -> String,
+        clockMs: () -> Long = { System.currentTimeMillis() }
+    ): TelefamSessionRefreshOutcome {
+        val initial = sessionStorage.loadSession() ?: return TelefamSessionRefreshOutcome.Unauthorized
+        val now = clockMs()
+        if (initial.refreshToken.isBlank()) {
+            return if (initial.expiresAtEpochMs > now) {
+                TelefamSessionRefreshOutcome.Valid(initial)
+            } else {
+                TelefamSessionRefreshOutcome.Unauthorized
+            }
+        }
+        if (now + 120_000L < initial.expiresAtEpochMs) {
+            return TelefamSessionRefreshOutcome.Valid(initial)
+        }
+        return mutexFor(initial.userId).withLock {
+            val latest = sessionStorage.loadSession() ?: return@withLock TelefamSessionRefreshOutcome.Unauthorized
+            val lockNow = clockMs()
+            if (lockNow + 120_000L < latest.expiresAtEpochMs || latest.refreshToken.isBlank()) {
+                return@withLock TelefamSessionRefreshOutcome.Valid(latest)
+            }
+            val fpHash = deviceFpHashProvider()
+            when (val res = authApi.refreshSession(latest.refreshToken, fpHash)) {
+                is TelefamResult.Success -> {
+                    sessionStorage.saveSession(res.data)
+                    _sessionUpdates.tryEmit(res.data)
+                    TelefamSessionRefreshOutcome.Valid(res.data)
+                }
+                is TelefamResult.Failure -> {
+                    if (res.error is TelefamApiFailure.Unauthorized) {
+                        TelefamSessionRefreshOutcome.Unauthorized
+                    } else {
+                        TelefamSessionRefreshOutcome.TransientFailure
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun forceRefreshSession(
+        sessionStorage: TelefamSessionStorage,
+        authApi: TelefamAuthApi,
+        failedAccessToken: String?,
+        deviceFpHashProvider: suspend () -> String,
+        clockMs: () -> Long = { System.currentTimeMillis() }
+    ): TelefamSessionRefreshOutcome {
+        val initial = sessionStorage.loadSession() ?: return TelefamSessionRefreshOutcome.Unauthorized
+        return mutexFor(initial.userId).withLock {
+            val latest = sessionStorage.loadSession() ?: return@withLock TelefamSessionRefreshOutcome.Unauthorized
+            val now = clockMs()
+            // Another coroutine in this process already rotated the token since caller used failedAccessToken
+            if (!failedAccessToken.isNullOrBlank() &&
+                latest.sessionToken != failedAccessToken &&
+                now + 30_000L < latest.expiresAtEpochMs
+            ) {
+                return@withLock TelefamSessionRefreshOutcome.Valid(latest)
+            }
+            if (latest.refreshToken.isBlank()) {
+                return@withLock TelefamSessionRefreshOutcome.TransientFailure
+            }
+            val fpHash = deviceFpHashProvider()
+            when (val res = authApi.refreshSession(latest.refreshToken, fpHash)) {
+                is TelefamResult.Success -> {
+                    sessionStorage.saveSession(res.data)
+                    _sessionUpdates.tryEmit(res.data)
+                    TelefamSessionRefreshOutcome.Valid(res.data)
+                }
+                is TelefamResult.Failure -> {
+                    if (res.error is TelefamApiFailure.Unauthorized) {
+                        TelefamSessionRefreshOutcome.Unauthorized
+                    } else {
+                        TelefamSessionRefreshOutcome.TransientFailure
+                    }
+                }
+            }
         }
     }
 }

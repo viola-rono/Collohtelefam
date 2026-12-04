@@ -30,7 +30,6 @@ public enum TelefamFingerprintProvider {
             "model=\(model)",
             "os=\(systemVersion)",
             "cpus=\(ProcessInfo.processInfo.processorCount)",
-            "locale=\(Locale.current.identifier)",
             "bundle=\(Bundle.main.bundleIdentifier ?? "com.telefam.tele.app")"
         ].joined(separator: "|")
 

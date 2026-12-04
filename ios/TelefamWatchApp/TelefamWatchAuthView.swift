@@ -16,16 +16,14 @@ struct TelefamWatchAuthView: View {
                         Circle()
                             .fill(crimson)
                             .frame(width: 26, height: 26)
-                        Image(systemName: "paperplane.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
+                        TelefamLucideIconView(kind: .sendHorizontal, color: .white)
+                            .frame(width: 12, height: 12)
                     }
                     Text(TelefamL10n.string("telefam_brand_title"))
                         .font(.system(size: 17, weight: .heavy, design: .rounded))
                         .foregroundStyle(crimson)
-                    Image(systemName: "checkmark.shield.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(emerald)
+                    TelefamLucideIconView(kind: .shieldCheck, color: emerald)
+                        .frame(width: 14, height: 14)
                 }
                 .padding(.top, 2)
 
@@ -79,8 +77,8 @@ struct TelefamWatchAuthView: View {
                 Text(viewModel.selectedCountry.dialCode)
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11))
+                TelefamLucideIconView(kind: .chevronDown, color: .secondary)
+                    .frame(width: 12, height: 12)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -116,8 +114,8 @@ struct TelefamWatchAuthView: View {
                 } else {
                     Text(TelefamL10n.string("telefam_send_otp"))
                         .font(.system(size: 14, weight: .bold, design: .rounded))
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 12))
+                    TelefamLucideIconView(kind: .sendHorizontal, color: .white)
+                        .frame(width: 12, height: 12)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -139,8 +137,8 @@ struct TelefamWatchAuthView: View {
             viewModel.continueWithApple()
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "apple.logo")
-                    .font(.system(size: 13))
+                TelefamAppleMarkView(color: .primary)
+                    .frame(width: 13, height: 14)
                 Text(TelefamL10n.string("telefam_continue_apple"))
                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
@@ -197,8 +195,8 @@ struct TelefamWatchAuthView: View {
                 } else {
                     Text(TelefamL10n.string("telefam_verify_otp"))
                         .font(.system(size: 14, weight: .bold, design: .rounded))
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 12))
+                    TelefamLucideIconView(kind: .sendHorizontal, color: .white)
+                        .frame(width: 12, height: 12)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -257,9 +255,8 @@ struct TelefamWatchAuthView: View {
                     viewModel.toggleThemeMode(currentlyDark: isDark)
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: isDark ? "moon.fill" : "sun.max.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(themeAccent)
+                        TelefamLucideIconView(kind: isDark ? .moon : .sun, color: themeAccent)
+                            .frame(width: 12, height: 12)
                         Text(TelefamL10n.string(isDark ? "telefam_theme_dark" : "telefam_theme_light"))
                             .font(.caption2.bold())
                     }
@@ -274,64 +271,120 @@ struct TelefamWatchAuthView: View {
                 NavigationLink {
                     TelefamWatchComingSoonList(viewModel: viewModel, crimson: crimson)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 15))
-                        .foregroundStyle(themeAccent)
+                    TelefamLucideIconView(kind: .ellipsisVertical, color: themeAccent)
+                        .frame(width: 15, height: 15)
                 }
                 .buttonStyle(.plain)
             }
 
-            Image(systemName: "bubble.left.and.bubble.right.fill")
-                .font(.system(size: 24))
-                .foregroundStyle(themeAccent)
-                .padding(8)
-                .background(Circle().fill(themeAccent.opacity(0.16)))
-
-            Text(TelefamL10n.string("telefam_home_empty_title"))
-                .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                .multilineTextAlignment(.center)
-
-            Text(TelefamL10n.string("telefam_home_empty_subtitle"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            NavigationLink {
-                Text(TelefamL10n.string("telefam_coming_soon"))
-                    .font(.headline)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus.bubble.fill")
-                        .font(.system(size: 12))
-                    Text(TelefamL10n.string("telefam_home_start_chat"))
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .foregroundStyle(.white)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(
-                                        red: Double((activeBubble.startHex >> 16) & 0xFF) / 255.0,
-                                        green: Double((activeBubble.startHex >> 8) & 0xFF) / 255.0,
-                                        blue: Double(activeBubble.startHex & 0xFF) / 255.0
-                                    ),
-                                    Color(
-                                        red: Double((activeBubble.endHex >> 16) & 0xFF) / 255.0,
-                                        green: Double((activeBubble.endHex >> 8) & 0xFF) / 255.0,
-                                        blue: Double(activeBubble.endHex & 0xFF) / 255.0
-                                    )
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+            if !viewModel.conversations.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(viewModel.conversations) { conv in
+                        let peer = conv.peerProfile
+                        let displayName = (peer.relation.nickname?.isEmpty == false)
+                            ? (peer.relation.nickname ?? peer.displayName)
+                            : peer.displayName
+                        let previewText: String = {
+                            if !conv.lastMessagePreview.isEmpty {
+                                return conv.lastMessagePreview
+                            }
+                            if conv.peerJoinedNotice {
+                                return String(format: TelefamL10n.string("telefam_chat_joined_notice"), displayName)
+                            }
+                            return ""
+                        }()
+                        NavigationLink {
+                            TelefamWatchQuickChatView(viewModel: viewModel, peer: peer, crimson: crimson)
+                        } label: {
+                            HStack(spacing: 8) {
+                                TelefamWatchOwnerAvatar(
+                                    avatarData: peer.avatarMediaId.flatMap { viewModel.contactMediaDataById[$0] },
+                                    displayName: peer.displayName,
+                                    crimson: crimson,
+                                    size: 28
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(displayName)
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                        .lineLimit(1)
+                                    if !previewText.isEmpty {
+                                        Text(previewText)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                if conv.unreadCount > 0 {
+                                    Text(conv.unreadCount > 99 ? "99+" : "\(conv.unreadCount)")
+                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 5)
+                                        .frame(minWidth: 18, minHeight: 18)
+                                        .background(Capsule().fill(crimson))
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.secondary.opacity(0.16))
                             )
-                        )
-                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                TelefamLucideIconView(kind: .messagesSquare, color: themeAccent)
+                    .frame(width: 24, height: 24)
+                    .padding(8)
+                    .background(Circle().fill(themeAccent.opacity(0.16)))
+
+                Text(TelefamL10n.string("telefam_home_empty_title"))
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .multilineTextAlignment(.center)
+
+                Text(TelefamL10n.string("telefam_home_empty_subtitle"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                NavigationLink {
+                    TelefamWatchContactsListView(viewModel: viewModel, crimson: crimson)
+                } label: {
+                    HStack(spacing: 6) {
+                        TelefamLucideIconView(kind: .messageSquarePlus, color: .white)
+                            .frame(width: 12, height: 12)
+                        Text(TelefamL10n.string("telefam_home_start_chat"))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(.white)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(
+                                            red: Double((activeBubble.startHex >> 16) & 0xFF) / 255.0,
+                                            green: Double((activeBubble.startHex >> 8) & 0xFF) / 255.0,
+                                            blue: Double(activeBubble.startHex & 0xFF) / 255.0
+                                        ),
+                                        Color(
+                                            red: Double((activeBubble.endHex >> 16) & 0xFF) / 255.0,
+                                            green: Double((activeBubble.endHex >> 8) & 0xFF) / 255.0,
+                                            blue: Double(activeBubble.endHex & 0xFF) / 255.0
+                                        )
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 }
@@ -528,8 +581,8 @@ private struct TelefamWatchThemesSummaryView: View {
                                 .font(.caption2.bold())
                             Spacer()
                             if bubble.id == viewModel.appearanceSettings.bubbleColorId {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(crimson)
+                                TelefamLucideIconView(kind: .checkCircle2, color: crimson)
+                                    .frame(width: 14, height: 14)
                             }
                         }
                     }
@@ -556,8 +609,8 @@ private struct TelefamWatchThemesSummaryView: View {
                                 .lineLimit(1)
                             Spacer()
                             if theme.id == viewModel.appearanceSettings.themeId {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(crimson)
+                                TelefamLucideIconView(kind: .checkCircle2, color: crimson)
+                                    .frame(width: 14, height: 14)
                             }
                         }
                     }
@@ -694,10 +747,143 @@ private struct TelefamWatchUserDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
+
+                NavigationLink {
+                    TelefamWatchQuickChatView(viewModel: viewModel, peer: contact, crimson: crimson)
+                } label: {
+                    HStack(spacing: 6) {
+                        TelefamLucideIconView(kind: .messageCircle, color: crimson)
+                            .frame(width: 13, height: 13)
+                        Text(TelefamL10n.string("telefam_message"))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        Capsule()
+                            .stroke(crimson.opacity(0.6), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 6)
         }
         .navigationTitle(contact.displayName)
+    }
+}
+
+private struct TelefamWatchQuickChatView: View {
+    @ObservedObject var viewModel: TelefamAuthViewModel
+    let peer: TelefamContactSummaryDto
+    let crimson: Color
+    @State private var draftText: String = ""
+
+    var body: some View {
+        let activeBubble = TelefamThemesCatalog.resolveBubble(viewModel.appearanceSettings.bubbleColorId)
+        let bubbleGradient = LinearGradient(
+            colors: [
+                Color(
+                    red: Double((activeBubble.startHex >> 16) & 0xFF) / 255.0,
+                    green: Double((activeBubble.startHex >> 8) & 0xFF) / 255.0,
+                    blue: Double(activeBubble.startHex & 0xFF) / 255.0
+                ),
+                Color(
+                    red: Double((activeBubble.endHex >> 16) & 0xFF) / 255.0,
+                    green: Double((activeBubble.endHex >> 8) & 0xFF) / 255.0,
+                    blue: Double(activeBubble.endHex & 0xFF) / 255.0
+                )
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        let bubbleFg = Color(
+            red: Double((activeBubble.textHex >> 16) & 0xFF) / 255.0,
+            green: Double((activeBubble.textHex >> 8) & 0xFF) / 255.0,
+            blue: Double(activeBubble.textHex & 0xFF) / 255.0
+        )
+
+        VStack(spacing: 6) {
+            if viewModel.activeChatMessages.isEmpty {
+                Spacer(minLength: 4)
+                Text(TelefamL10n.string("telefam_chat_empty_title"))
+                    .font(.caption2.bold())
+                    .multilineTextAlignment(.center)
+                Button {
+                    viewModel.sendGreetingSticker()
+                } label: {
+                    Text("🦊 👋")
+                        .font(.system(size: 32))
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 14)
+                        .background(Capsule().fill(crimson.opacity(0.16)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(TelefamL10n.string("telefam_cd_greeting_sticker"))
+                Spacer(minLength: 4)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(viewModel.activeChatMessages) { msg in
+                                let isSticker = ["STICKER", "GIF", "CLIP", "EMOJI"].contains(msg.contentKind)
+                                HStack {
+                                    if msg.isOutgoing { Spacer(minLength: 18) }
+                                    if isSticker {
+                                        Text(msg.stickerEmoji?.isEmpty == false ? (msg.stickerEmoji ?? "✨") : msg.text)
+                                            .font(.system(size: 26))
+                                    } else {
+                                        Text(msg.text)
+                                            .font(.caption2)
+                                            .foregroundStyle(msg.isOutgoing ? bubbleFg : .primary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .fill(msg.isOutgoing ? AnyShapeStyle(bubbleGradient) : AnyShapeStyle(Color.secondary.opacity(0.24)))
+                                            )
+                                    }
+                                    if !msg.isOutgoing { Spacer(minLength: 18) }
+                                }
+                                .id(msg.messageId)
+                            }
+                        }
+                    }
+                    .onChange(of: viewModel.activeChatMessages.count) { _ in
+                        if let lastId = viewModel.activeChatMessages.last?.messageId {
+                            withAnimation {
+                                proxy.scrollTo(lastId, anchor: .bottom)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField(TelefamL10n.string("telefam_chat_message_hint"), text: $draftText)
+                    .font(.caption2)
+                Button {
+                    let clean = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { return }
+                    viewModel.sendChatText(clean)
+                    draftText = ""
+                } label: {
+                    Circle()
+                        .fill(crimson)
+                        .frame(width: 28, height: 28)
+                        .overlay(
+                            TelefamLucideIconView(kind: .sendHorizontal, color: .white)
+                                .frame(width: 13, height: 13)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.horizontal, 4)
+        .navigationTitle(peer.displayName)
+        .onAppear {
+            viewModel.openChatWithUser(peer)
+        }
     }
 }
 
@@ -792,8 +978,8 @@ private struct TelefamWatchProfileView: View {
                     if viewModel.isProfileRefreshing {
                         ProgressView()
                     } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12, weight: .semibold))
+                        TelefamLucideIconView(kind: .refreshCw, color: crimson)
+                            .frame(width: 13, height: 13)
                     }
                 }
                 .padding(.top, 4)

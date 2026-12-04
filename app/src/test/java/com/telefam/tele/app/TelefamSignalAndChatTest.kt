@@ -247,7 +247,7 @@ class TelefamSignalAndChatTest {
         override suspend fun saveThemeMode(mode: TelefamThemeMode) {}
     }
 
-    private class SharedE2eeBrokerApi : TelefamAuthApi {
+    private open class SharedE2eeBrokerApi : TelefamAuthApi {
         private val bundles = mutableMapOf<String, TelefamRegisterE2eeKeysRequestDto>()
         private val consumedPreKeys = mutableMapOf<String, MutableList<com.telefam.tele.app.data.TelefamPreKeyDto>>()
         private val backups = mutableMapOf<String, TelefamE2eeBackupDto>()
@@ -320,7 +320,7 @@ class TelefamSignalAndChatTest {
             return TelefamResult.Success(backups[uid] ?: TelefamE2eeBackupDto(exists = false))
         }
 
-        override suspend fun sendChatMessage(
+        open override suspend fun sendChatMessage(
             request: TelefamSendChatMessageRequestDto
         ): TelefamResult<TelefamChatMessageWireDto> {
             val senderId = userForToken(request.sessionToken)
@@ -374,7 +374,7 @@ class TelefamSignalAndChatTest {
             TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))
         override suspend fun authenticateWithGoogle(idToken: String, deviceFpHash: String): TelefamResult<TelefamAuthSessionResponseDto> =
             TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))
-        override suspend fun refreshSession(refreshToken: String, deviceFpHash: String): TelefamResult<TelefamAuthSessionResponseDto> =
+        open override suspend fun refreshSession(refreshToken: String, deviceFpHash: String): TelefamResult<TelefamAuthSessionResponseDto> =
             TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))
         override suspend fun logout(sessionToken: String, deviceFpHash: String, refreshToken: String?) = TelefamResult.Success(Unit)
         override suspend fun fetchProfile(sessionToken: String, deviceFpHash: String): TelefamResult<TelefamUserProfileDto> =
@@ -609,6 +609,87 @@ class TelefamSignalAndChatTest {
         // Disappearing timer expiry prunes expired messages from local storage
         aliceDao.deleteExpiredMessages(nowMs = (afterSyncMsgs.first().expiresAtEpochMs ?: 0L) + 1000L)
         assertTrue(chatRepo.observeMessages("alice-1", "bob-2").first().isEmpty())
+    }
+
+    @Test
+    fun `chat send recovers from 401 refresh and supports failed message retry`() = runTest {
+        val aliceDao = TestDao()
+        val bobDao = TestDao()
+        val aliceCipher = TestCipherBox()
+        val bobCipher = TestCipherBox()
+        val now = System.currentTimeMillis()
+        val aliceSessionExpired = TelefamAuthSessionResponseDto(
+            userId = "alice-1",
+            sessionToken = "tok_alice-1_expired",
+            refreshToken = "ref_alice-1",
+            authMethod = "PHONE_OTP",
+            displayIdentifier = "+254 **** 000",
+            expiresAtEpochMs = now + 600_000L, // thinks it's valid locally until server returns 401
+            refreshExpiresAtEpochMs = now + 86_400_000L
+        )
+        val aliceSessionStore = TestSessionStore(aliceSessionExpired)
+        val bobSession = makeSession("bob-2")
+
+        var rejectNextSendWithError = false
+        val broker = object : SharedE2eeBrokerApi() {
+            override suspend fun refreshSession(refreshToken: String, deviceFpHash: String): TelefamResult<TelefamAuthSessionResponseDto> {
+                return TelefamResult.Success(makeSession("alice-1"))
+            }
+
+            override suspend fun sendChatMessage(request: TelefamSendChatMessageRequestDto): TelefamResult<TelefamChatMessageWireDto> {
+                if (request.sessionToken == "tok_alice-1_expired") {
+                    return TelefamResult.Failure(TelefamApiFailure.Unauthorized("expired"))
+                }
+                if (rejectNextSendWithError) {
+                    return TelefamResult.Failure(TelefamApiFailure.GenericError("temporary"))
+                }
+                return super.sendChatMessage(request)
+            }
+        }
+
+        // Pre-register Bob
+        val bobEngine = TelefamSignalEngine(bobDao, broker, bobCipher) { true }
+        bobEngine.ensureInitializedAndBackedUp(bobSession, "fp_bob")
+
+        val aliceSignal = TelefamSignalEngine(aliceDao, broker, aliceCipher) { true }
+        val chatRepo = TelefamChatRepository(
+            profileDao = aliceDao,
+            sessionStorage = aliceSessionStore,
+            authApi = broker,
+            signalEngine = aliceSignal,
+            cipherBox = aliceCipher,
+            deviceFingerprintProvider = { "fp_alice" },
+            isNetworkAvailable = { true },
+            scheduleBackgroundSync = {}
+        )
+        val bobContact = TelefamContactSummaryDto(userId = "bob-2", displayName = "Bob M.", username = "bob_dev")
+
+        // 1) Initial send hits 401 -> force refreshes token -> retries and delivers cleanly
+        val sent = chatRepo.sendMessageOfflineFirst(
+            ownerUserId = "alice-1",
+            peerProfile = bobContact,
+            payload = TelefamDecryptedChatPayloadDto(text = "Recovers from 401", contentKind = "TEXT")
+        )
+        val afterFirst = chatRepo.observeMessages("alice-1", "bob-2").first().first { it.messageId == sent.messageId }
+        assertEquals(TelefamChatDeliveryState.SENT.name, afterFirst.deliveryState)
+        assertEquals(1, broker.sentMessages.size)
+
+        // 2) Simulated repeated permanent error transitions message to FAILED, and retryFailedMessage recovers it
+        rejectNextSendWithError = true
+        val failing = chatRepo.sendMessageOfflineFirst(
+            ownerUserId = "alice-1",
+            peerProfile = bobContact,
+            payload = TelefamDecryptedChatPayloadDto(text = "Will fail then retry", contentKind = "TEXT")
+        )
+        repeat(5) { chatRepo.syncPendingChatOps() }
+        val failedMsg = chatRepo.observeMessages("alice-1", "bob-2").first().first { it.messageId == failing.messageId }
+        assertEquals(TelefamChatDeliveryState.FAILED.name, failedMsg.deliveryState)
+
+        rejectNextSendWithError = false
+        chatRepo.retryFailedMessage("alice-1", bobContact, failing.messageId)
+        val recoveredMsg = chatRepo.observeMessages("alice-1", "bob-2").first().first { it.messageId == failing.messageId }
+        assertEquals(TelefamChatDeliveryState.SENT.name, recoveredMsg.deliveryState)
+        assertEquals(2, broker.sentMessages.size)
     }
 }
 

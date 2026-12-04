@@ -140,9 +140,8 @@ private struct PhoneEntryCardBody: View {
                         Text(viewModel.selectedCountry.dialCode)
                             .font(.system(size: 15.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(palette.textPrimary)
-                        Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(palette.textPrimary)
+                        TelefamLucideIconView(kind: .chevronDown, color: palette.textPrimary)
+                            .frame(width: 14, height: 14)
                     }
                     .padding(.horizontal, 6)
                     .frame(minHeight: 48)
@@ -384,9 +383,8 @@ private struct AuthenticatedCardBody: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(palette.inputGreenBorder)
+            TelefamLucideIconView(kind: .shieldCheck, color: palette.inputGreenBorder)
+                .frame(width: 44, height: 44)
                 .accessibilityLabel(TelefamL10n.string("telefam_cd_shield"))
 
             Text(TelefamL10n.string("telefam_verified_title"))

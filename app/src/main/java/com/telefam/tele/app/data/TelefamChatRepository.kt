@@ -106,15 +106,28 @@ class TelefamChatRepository(
     suspend fun refreshConversations(ownerUserId: String) {
         profileDao.deleteExpiredMessages(System.currentTimeMillis())
         if (!isNetworkAvailable()) return
-        val session = ensureValidAccessToken() ?: return
+        var session = ensureValidAccessToken() ?: return
         val fpHash = deviceFingerprintProvider()
-        val res = authApi.listConversations(
+        var res = authApi.listConversations(
             TelefamListConversationsRequestDto(
                 sessionToken = session.sessionToken,
                 deviceFingerprintHash = fpHash,
                 limit = 40
             )
         )
+        if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(session.sessionToken)
+            if (refreshed != null) {
+                session = refreshed
+                res = authApi.listConversations(
+                    TelefamListConversationsRequestDto(
+                        sessionToken = session.sessionToken,
+                        deviceFingerprintHash = fpHash,
+                        limit = 40
+                    )
+                )
+            }
+        }
         if (res is TelefamResult.Success) {
             for (summary in res.data.items) {
                 val existing = profileDao.getConversationOnce(ownerUserId, summary.conversationId)
@@ -135,7 +148,6 @@ class TelefamChatRepository(
                             readAtEpochMs = wire.readAtEpochMs
                         )
                     } else if (wire.senderId == ownerUserId) {
-                        // Outgoing message synced from server where plaintext wasn't cached yet
                         null
                     } else {
                         decryptWireAndPersist(session, fpHash, wire)
@@ -182,9 +194,9 @@ class TelefamChatRepository(
     ): TelefamListMessagesResponseDto? {
         profileDao.deleteExpiredMessages(System.currentTimeMillis())
         if (!isNetworkAvailable()) return null
-        val session = ensureValidAccessToken() ?: return null
+        var session = ensureValidAccessToken() ?: return null
         val fpHash = deviceFingerprintProvider()
-        val res = authApi.listMessages(
+        var res = authApi.listMessages(
             TelefamListMessagesRequestDto(
                 sessionToken = session.sessionToken,
                 deviceFingerprintHash = fpHash,
@@ -193,6 +205,21 @@ class TelefamChatRepository(
                 limit = 80
             )
         )
+        if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(session.sessionToken)
+            if (refreshed != null) {
+                session = refreshed
+                res = authApi.listMessages(
+                    TelefamListMessagesRequestDto(
+                        sessionToken = session.sessionToken,
+                        deviceFingerprintHash = fpHash,
+                        peerUserId = peerProfile.userId,
+                        afterEpochMs = 0L,
+                        limit = 80
+                    )
+                )
+            }
+        }
         val resp = (res as? TelefamResult.Success)?.data ?: return null
 
         val unreadIncomingIds = mutableListOf<String>()
@@ -506,6 +533,59 @@ class TelefamChatRepository(
             .sortedByDescending { it.createdAtEpochMs }
     }
 
+    suspend fun retryFailedMessage(
+        ownerUserId: String,
+        peerProfile: TelefamContactSummaryDto,
+        messageId: String
+    ) {
+        val existing = profileDao.getMessageOnce(ownerUserId, messageId)?.let { decryptMessage(it) } ?: return
+        if (!existing.isOutgoing) return
+        val pendingCopy = existing.copy(deliveryState = TelefamChatDeliveryState.PENDING.name)
+        persistMessage(ownerUserId, peerProfile.userId, pendingCopy)
+
+        val conv = profileDao.getConversationOnce(ownerUserId, existing.conversationId)
+            ?.let { decryptConversation(it) }
+        if (conv != null && conv.lastMessageSenderId == ownerUserId &&
+            conv.lastMessageTimestampMs <= existing.createdAtEpochMs
+        ) {
+            persistConversation(
+                ownerUserId,
+                conv.copy(lastMessageDeliveryState = TelefamChatDeliveryState.PENDING.name)
+            )
+        }
+
+        val normalizedPayload = TelefamDecryptedChatPayloadDto(
+            text = existing.text,
+            contentKind = existing.contentKind,
+            stickerId = existing.stickerId,
+            stickerUrl = existing.stickerUrl,
+            stickerTitle = existing.stickerTitle,
+            stickerEmoji = existing.stickerEmoji,
+            linkUrl = existing.linkUrl,
+            docName = existing.docName,
+            replyToMessageId = existing.replyToMessageId,
+            replyPreviewText = existing.replyPreviewText,
+            replySenderName = existing.replySenderName
+        )
+        val opPayload = TelefamPendingChatSendPayloadDto(
+            messageId = existing.messageId,
+            conversationId = existing.conversationId,
+            recipientUserId = peerProfile.userId,
+            contentKind = existing.contentKind,
+            payloadJson = payloadAdapter.toJson(normalizedPayload),
+            replyToMessageId = existing.replyToMessageId
+        )
+        enqueueChatPendingOp(
+            userId = ownerUserId,
+            opPrefix = "cmsg",
+            opType = OP_SEND_CHAT_MSG,
+            json = pendingSendAdapter.toJson(opPayload)
+        )
+        if (isNetworkAvailable()) {
+            syncPendingChatOps()
+        }
+    }
+
     suspend fun syncPendingChatOps(): Boolean = chatSyncMutex.withLock {
         val allOps = profileDao.getAllPendingOps().filter {
             it.opType == OP_SEND_CHAT_MSG ||
@@ -515,12 +595,13 @@ class TelefamChatRepository(
         if (allOps.isEmpty()) return@withLock true
         if (!isNetworkAvailable()) return@withLock false
 
-        val session = ensureValidAccessToken() ?: return@withLock false
+        var activeSession = ensureValidAccessToken() ?: return@withLock false
         val fpHash = deviceFingerprintProvider()
+        signalEngine.ensureInitializedAndBackedUp(activeSession, fpHash)
         var allSucceeded = true
 
         for (op in allOps) {
-            if (op.userId != session.userId) continue
+            if (op.userId != activeSession.userId) continue
             val decryptedBytes = cipherBox.decrypt(op.encryptedPayloadJson)
             if (decryptedBytes == null) {
                 profileDao.deletePendingOp(op.opId)
@@ -535,25 +616,42 @@ class TelefamChatRepository(
                         profileDao.deletePendingOp(op.opId)
                         continue
                     }
-                    val signalRes = signalEngine.encryptPayloadForPeer(
-                        session = session,
+
+                    var signalRes = signalEngine.encryptPayloadForPeer(
+                        session = activeSession,
                         deviceFpHash = fpHash,
                         peerUserId = sendOp.recipientUserId,
                         plaintext = sendOp.payloadJson.toByteArray(Charsets.UTF_8)
                     )
+                    if (signalRes is TelefamResult.Failure && signalRes.error is TelefamApiFailure.Unauthorized) {
+                        val refreshed = forceRefreshSession(activeSession.sessionToken) ?: return@withLock false
+                        activeSession = refreshed
+                        signalEngine.ensureInitializedAndBackedUp(activeSession, fpHash)
+                        signalRes = signalEngine.encryptPayloadForPeer(
+                            session = activeSession,
+                            deviceFpHash = fpHash,
+                            peerUserId = sendOp.recipientUserId,
+                            plaintext = sendOp.payloadJson.toByteArray(Charsets.UTF_8)
+                        )
+                    }
+
                     when (signalRes) {
                         is TelefamResult.Failure -> {
                             allSucceeded = false
-                            if (signalRes.error !is TelefamApiFailure.NoInternet && op.attemptCount >= 8) {
+                            if (signalRes.error is TelefamApiFailure.NoInternet || signalRes.error is TelefamApiFailure.Unauthorized) {
+                                return@withLock false
+                            }
+                            if (op.attemptCount >= 5) {
                                 profileDao.deletePendingOp(op.opId)
+                                markMessageFailed(activeSession.userId, sendOp)
                             } else {
                                 profileDao.upsertPendingOp(op.copy(attemptCount = op.attemptCount + 1))
                             }
                         }
 
                         is TelefamResult.Success -> {
-                            val req = TelefamSendChatMessageRequestDto(
-                                sessionToken = session.sessionToken,
+                            var req = TelefamSendChatMessageRequestDto(
+                                sessionToken = activeSession.sessionToken,
                                 deviceFingerprintHash = fpHash,
                                 clientMessageId = sendOp.messageId,
                                 recipientUserId = sendOp.recipientUserId,
@@ -563,11 +661,18 @@ class TelefamChatRepository(
                                 replyToMessageId = sendOp.replyToMessageId,
                                 contentKind = sendOp.contentKind
                             )
-                            when (val apiRes = authApi.sendChatMessage(req)) {
+                            var apiRes = authApi.sendChatMessage(req)
+                            if (apiRes is TelefamResult.Failure && apiRes.error is TelefamApiFailure.Unauthorized) {
+                                val refreshed = forceRefreshSession(activeSession.sessionToken) ?: return@withLock false
+                                activeSession = refreshed
+                                req = req.copy(sessionToken = activeSession.sessionToken)
+                                apiRes = authApi.sendChatMessage(req)
+                            }
+                            when (apiRes) {
                                 is TelefamResult.Success -> {
                                     profileDao.deletePendingOp(op.opId)
                                     val wire = apiRes.data
-                                    val existing = profileDao.getMessageOnce(session.userId, sendOp.messageId)
+                                    val existing = profileDao.getMessageOnce(activeSession.userId, sendOp.messageId)
                                         ?.let { decryptMessage(it) }
                                     if (existing != null) {
                                         val sentItem = existing.copy(
@@ -575,12 +680,12 @@ class TelefamChatRepository(
                                             expiresAtEpochMs = wire.expiresAtEpochMs ?: existing.expiresAtEpochMs,
                                             createdAtEpochMs = wire.createdAtEpochMs
                                         )
-                                        persistMessage(session.userId, sendOp.recipientUserId, sentItem)
-                                        val conv = profileDao.getConversationOnce(session.userId, sendOp.conversationId)
+                                        persistMessage(activeSession.userId, sendOp.recipientUserId, sentItem)
+                                        val conv = profileDao.getConversationOnce(activeSession.userId, sendOp.conversationId)
                                             ?.let { decryptConversation(it) }
                                         if (conv != null) {
                                             persistConversation(
-                                                session.userId,
+                                                activeSession.userId,
                                                 conv.copy(
                                                     lastMessageDeliveryState = TelefamChatDeliveryState.SENT.name,
                                                     updatedAtEpochMs = wire.createdAtEpochMs
@@ -592,8 +697,12 @@ class TelefamChatRepository(
 
                                 is TelefamResult.Failure -> {
                                     allSucceeded = false
-                                    if (apiRes.error !is TelefamApiFailure.NoInternet && op.attemptCount >= 8) {
+                                    if (apiRes.error is TelefamApiFailure.NoInternet || apiRes.error is TelefamApiFailure.Unauthorized) {
+                                        return@withLock false
+                                    }
+                                    if (op.attemptCount >= 5) {
                                         profileDao.deletePendingOp(op.opId)
+                                        markMessageFailed(activeSession.userId, sendOp)
                                     } else {
                                         profileDao.upsertPendingOp(op.copy(attemptCount = op.attemptCount + 1))
                                     }
@@ -609,17 +718,33 @@ class TelefamChatRepository(
                         profileDao.deletePendingOp(op.opId)
                         continue
                     }
-                    val req = TelefamChatReceiptRequestDto(
-                        sessionToken = session.sessionToken,
+                    var req = TelefamChatReceiptRequestDto(
+                        sessionToken = activeSession.sessionToken,
                         deviceFingerprintHash = fpHash,
                         peerUserId = rcpt.peerUserId,
                         messageIds = rcpt.messageIds,
                         receiptType = rcpt.receiptType
                     )
-                    if (authApi.markChatReceipt(req) is TelefamResult.Success) {
-                        profileDao.deletePendingOp(op.opId)
-                    } else {
-                        allSucceeded = false
+                    var res = authApi.markChatReceipt(req)
+                    if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+                        val refreshed = forceRefreshSession(activeSession.sessionToken) ?: return@withLock false
+                        activeSession = refreshed
+                        req = req.copy(sessionToken = activeSession.sessionToken)
+                        res = authApi.markChatReceipt(req)
+                    }
+                    when (res) {
+                        is TelefamResult.Success -> profileDao.deletePendingOp(op.opId)
+                        is TelefamResult.Failure -> {
+                            allSucceeded = false
+                            if (res.error is TelefamApiFailure.NoInternet || res.error is TelefamApiFailure.Unauthorized) {
+                                return@withLock false
+                            }
+                            if (op.attemptCount >= 5) {
+                                profileDao.deletePendingOp(op.opId)
+                            } else {
+                                profileDao.upsertPendingOp(op.copy(attemptCount = op.attemptCount + 1))
+                            }
+                        }
                     }
                 }
 
@@ -629,21 +754,28 @@ class TelefamChatRepository(
                         profileDao.deletePendingOp(op.opId)
                         continue
                     }
-                    val req = TelefamUpdateChatPrefsRequestDto(
-                        sessionToken = session.sessionToken,
+                    var req = TelefamUpdateChatPrefsRequestDto(
+                        sessionToken = activeSession.sessionToken,
                         deviceFingerprintHash = fpHash,
                         peerUserId = prefOp.peerUserId,
                         muteDurationSeconds = prefOp.muteDurationSeconds,
                         disappearingTtlSeconds = prefOp.disappearingTtlSeconds
                     )
-                    when (val res = authApi.updateChatPreferences(req)) {
+                    var res = authApi.updateChatPreferences(req)
+                    if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+                        val refreshed = forceRefreshSession(activeSession.sessionToken) ?: return@withLock false
+                        activeSession = refreshed
+                        req = req.copy(sessionToken = activeSession.sessionToken)
+                        res = authApi.updateChatPreferences(req)
+                    }
+                    when (res) {
                         is TelefamResult.Success -> {
                             profileDao.deletePendingOp(op.opId)
-                            val conv = profileDao.getConversationOnce(session.userId, res.data.conversationId)
+                            val conv = profileDao.getConversationOnce(activeSession.userId, res.data.conversationId)
                                 ?.let { decryptConversation(it) }
                             if (conv != null) {
                                 persistConversation(
-                                    session.userId,
+                                    activeSession.userId,
                                     conv.copy(
                                         mutedUntilEpochMs = res.data.mutedUntilEpochMs,
                                         disappearingTtlSeconds = res.data.disappearingTtlSeconds
@@ -653,12 +785,44 @@ class TelefamChatRepository(
                         }
                         is TelefamResult.Failure -> {
                             allSucceeded = false
+                            if (res.error is TelefamApiFailure.NoInternet || res.error is TelefamApiFailure.Unauthorized) {
+                                return@withLock false
+                            }
+                            if (op.attemptCount >= 5) {
+                                profileDao.deletePendingOp(op.opId)
+                            } else {
+                                profileDao.upsertPendingOp(op.copy(attemptCount = op.attemptCount + 1))
+                            }
                         }
                     }
                 }
             }
         }
         allSucceeded
+    }
+
+    private suspend fun markMessageFailed(
+        ownerUserId: String,
+        sendOp: TelefamPendingChatSendPayloadDto
+    ) {
+        val existing = profileDao.getMessageOnce(ownerUserId, sendOp.messageId)?.let { decryptMessage(it) }
+        if (existing != null) {
+            persistMessage(
+                ownerUserId,
+                sendOp.recipientUserId,
+                existing.copy(deliveryState = TelefamChatDeliveryState.FAILED.name)
+            )
+            val conv = profileDao.getConversationOnce(ownerUserId, sendOp.conversationId)
+                ?.let { decryptConversation(it) }
+            if (conv != null && conv.lastMessageSenderId == ownerUserId &&
+                conv.lastMessageTimestampMs <= existing.createdAtEpochMs
+            ) {
+                persistConversation(
+                    ownerUserId,
+                    conv.copy(lastMessageDeliveryState = TelefamChatDeliveryState.FAILED.name)
+                )
+            }
+        }
     }
 
     suspend fun clearChatDataForUser(userId: String) {
@@ -783,18 +947,29 @@ class TelefamChatRepository(
     }
 
     private suspend fun ensureValidAccessToken(): TelefamAuthSessionResponseDto? {
-        val cached = sessionStorage.loadSession() ?: return null
-        val now = System.currentTimeMillis()
-        if (now + 120_000L < cached.expiresAtEpochMs || cached.refreshToken.isBlank()) {
-            return cached
+        return when (
+            val outcome = TelefamSessionRefreshCoordinator.ensureValidAccessToken(
+                sessionStorage = sessionStorage,
+                authApi = authApi,
+                deviceFpHashProvider = deviceFingerprintProvider
+            )
+        ) {
+            is TelefamSessionRefreshOutcome.Valid -> outcome.session
+            else -> null
         }
-        val fpHash = deviceFingerprintProvider()
-        return when (val res = authApi.refreshSession(cached.refreshToken, fpHash)) {
-            is TelefamResult.Success -> {
-                sessionStorage.saveSession(res.data)
-                res.data
-            }
-            is TelefamResult.Failure -> null
+    }
+
+    private suspend fun forceRefreshSession(failedAccessToken: String? = null): TelefamAuthSessionResponseDto? {
+        return when (
+            val outcome = TelefamSessionRefreshCoordinator.forceRefreshSession(
+                sessionStorage = sessionStorage,
+                authApi = authApi,
+                failedAccessToken = failedAccessToken,
+                deviceFpHashProvider = deviceFingerprintProvider
+            )
+        ) {
+            is TelefamSessionRefreshOutcome.Valid -> outcome.session
+            else -> null
         }
     }
 

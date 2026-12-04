@@ -454,6 +454,553 @@ public struct TelefamUpdateAppearanceRequestDto: Codable, Sendable {
     public let bubbleColorId: String
 }
 
+public struct TelefamPreKeyDto: Codable, Sendable, Equatable {
+    public let keyId: Int
+    public let publicKeyB64: String
+
+    public init(keyId: Int, publicKeyB64: String) {
+        self.keyId = keyId
+        self.publicKeyB64 = publicKeyB64
+    }
+}
+
+public struct TelefamRegisterE2eeKeysRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let registrationId: Int
+    public let deviceId: Int
+    public let identityKeyB64: String
+    public let signedPreKeyId: Int
+    public let signedPreKeyB64: String
+    public let signedPreKeySignatureB64: String
+    public let kyberPreKeyId: Int
+    public let kyberPreKeyB64: String
+    public let kyberPreKeySignatureB64: String
+    public let oneTimePreKeys: [TelefamPreKeyDto]
+
+    public init(
+        sessionToken: String,
+        deviceFingerprintHash: String,
+        registrationId: Int,
+        deviceId: Int = 1,
+        identityKeyB64: String,
+        signedPreKeyId: Int,
+        signedPreKeyB64: String,
+        signedPreKeySignatureB64: String,
+        kyberPreKeyId: Int = 1,
+        kyberPreKeyB64: String = "",
+        kyberPreKeySignatureB64: String = "",
+        oneTimePreKeys: [TelefamPreKeyDto] = []
+    ) {
+        self.sessionToken = sessionToken
+        self.deviceFingerprintHash = deviceFingerprintHash
+        self.registrationId = registrationId
+        self.deviceId = deviceId
+        self.identityKeyB64 = identityKeyB64
+        self.signedPreKeyId = signedPreKeyId
+        self.signedPreKeyB64 = signedPreKeyB64
+        self.signedPreKeySignatureB64 = signedPreKeySignatureB64
+        self.kyberPreKeyId = kyberPreKeyId
+        self.kyberPreKeyB64 = kyberPreKeyB64
+        self.kyberPreKeySignatureB64 = kyberPreKeySignatureB64
+        self.oneTimePreKeys = oneTimePreKeys
+    }
+}
+
+public struct TelefamRegisterE2eeKeysResponseDto: Codable, Sendable {
+    public let registered: Bool
+    public let remainingPreKeys: Int
+    public let updatedAtEpochMs: Int64
+}
+
+public struct TelefamFetchE2eeBundleRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let targetUserId: String
+
+    public init(sessionToken: String, deviceFingerprintHash: String, targetUserId: String) {
+        self.sessionToken = sessionToken
+        self.deviceFingerprintHash = deviceFingerprintHash
+        self.targetUserId = targetUserId
+    }
+}
+
+public struct TelefamE2eePreKeyBundleDto: Codable, Sendable {
+    public let userId: String
+    public let registrationId: Int
+    public let deviceId: Int
+    public let identityKeyB64: String
+    public let signedPreKeyId: Int
+    public let signedPreKeyB64: String
+    public let signedPreKeySignatureB64: String
+    public let kyberPreKeyId: Int?
+    public let kyberPreKeyB64: String?
+    public let kyberPreKeySignatureB64: String?
+    public let oneTimePreKeyId: Int?
+    public let oneTimePreKeyB64: String?
+}
+
+public struct TelefamSaveE2eeBackupRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let wrappedPayloadB64: String
+    public let nonceB64: String
+    public let tagB64: String
+    public let saltB64: String
+    public let kdfIterations: Int
+}
+
+public struct TelefamRestoreE2eeBackupRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+}
+
+public struct TelefamE2eeBackupDto: Codable, Sendable {
+    public let exists: Bool
+    public let wrappedPayloadB64: String
+    public let nonceB64: String
+    public let tagB64: String
+    public let saltB64: String
+    public let kdfIterations: Int
+    public let keyVersion: Int64
+    public let updatedAtEpochMs: Int64
+}
+
+public struct TelefamListConversationsRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let cursor: String?
+    public let limit: Int
+
+    public init(sessionToken: String, deviceFingerprintHash: String, cursor: String? = nil, limit: Int = 40) {
+        self.sessionToken = sessionToken
+        self.deviceFingerprintHash = deviceFingerprintHash
+        self.cursor = cursor
+        self.limit = limit
+    }
+}
+
+public struct TelefamChatMessageWireDto: Codable, Sendable, Equatable {
+    public let messageId: String
+    public let conversationId: String
+    public let senderId: String
+    public let recipientId: String
+    public let ciphertextType: Int
+    public let ciphertextB64: String
+    public let senderDeviceId: Int
+    public let replyToMessageId: String?
+    public let contentKind: String
+    public let disappearingTtlSeconds: Int64
+    public let expiresAtEpochMs: Int64?
+    public let deliveredAtEpochMs: Int64?
+    public let readAtEpochMs: Int64?
+    public let createdAtEpochMs: Int64
+}
+
+public struct TelefamConversationSummaryDto: Codable, Sendable, Equatable {
+    public let conversationId: String
+    public let peerProfile: TelefamContactSummaryDto
+    public let peerOnline: Bool
+    public let peerLastSeenEpochMs: Int64?
+    public let unreadCount: Int
+    public let mutedUntilEpochMs: Int64
+    public let disappearingTtlSeconds: Int64
+    public let lastMessage: TelefamChatMessageWireDto?
+    public let peerJoinedNotice: Bool
+    public let updatedAtEpochMs: Int64
+}
+
+public struct TelefamListConversationsResponseDto: Codable, Sendable {
+    public let items: [TelefamConversationSummaryDto]
+    public let nextCursor: String?
+    public let hasMore: Bool
+}
+
+public struct TelefamListMessagesRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let peerUserId: String
+    public let afterEpochMs: Int64
+    public let limit: Int
+
+    public init(
+        sessionToken: String,
+        deviceFingerprintHash: String,
+        peerUserId: String,
+        afterEpochMs: Int64 = 0,
+        limit: Int = 60
+    ) {
+        self.sessionToken = sessionToken
+        self.deviceFingerprintHash = deviceFingerprintHash
+        self.peerUserId = peerUserId
+        self.afterEpochMs = afterEpochMs
+        self.limit = limit
+    }
+}
+
+public struct TelefamListMessagesResponseDto: Codable, Sendable {
+    public let conversationId: String
+    public let peerProfile: TelefamContactSummaryDto
+    public let peerOnline: Bool
+    public let peerLastSeenEpochMs: Int64?
+    public let mutedUntilEpochMs: Int64
+    public let disappearingTtlSeconds: Int64
+    public let messages: [TelefamChatMessageWireDto]
+}
+
+public struct TelefamSendChatMessageRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let clientMessageId: String
+    public let recipientUserId: String
+    public let ciphertextType: Int
+    public let ciphertextB64: String
+    public let senderDeviceId: Int
+    public let replyToMessageId: String?
+    public let contentKind: String
+}
+
+public struct TelefamChatReceiptRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let peerUserId: String
+    public let messageIds: [String]
+    public let receiptType: String
+}
+
+public struct TelefamChatReceiptResponseDto: Codable, Sendable {
+    public let updatedCount: Int
+    public let receiptType: String
+    public let timestampEpochMs: Int64
+}
+
+public struct TelefamUpdateChatPrefsRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let peerUserId: String
+    public let muteDurationSeconds: Int64?
+    public let disappearingTtlSeconds: Int64?
+}
+
+public struct TelefamChatPrefsResponseDto: Codable, Sendable {
+    public let conversationId: String
+    public let mutedUntilEpochMs: Int64
+    public let disappearingTtlSeconds: Int64
+}
+
+public struct TelefamChatMediaHistoryRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let peerUserId: String
+    public let filterKind: String
+}
+
+public struct TelefamChatMediaHistoryResponseDto: Codable, Sendable {
+    public let conversationId: String
+    public let messages: [TelefamChatMessageWireDto]
+}
+
+public struct TelefamStickerCatalogRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let category: String
+    public let query: String
+    public let cursor: String?
+    public let limit: Int
+}
+
+public struct TelefamStickerItemDto: Codable, Sendable, Equatable, Identifiable {
+    public let stickerId: String
+    public let category: String
+    public let title: String
+    public let mood: String
+    public let emoji: String
+    public let mediaUrl: String
+    public let previewUrl: String
+    public let animated: Bool
+    public let transparentBg: Bool
+    public let width: Int
+    public let height: Int
+    public let packName: String
+    public let cacheDigest: String
+
+    public var id: String { stickerId }
+
+    public init(
+        stickerId: String,
+        category: String,
+        title: String,
+        mood: String = "",
+        emoji: String = "",
+        mediaUrl: String,
+        previewUrl: String = "",
+        animated: Bool = true,
+        transparentBg: Bool = true,
+        width: Int = 512,
+        height: Int = 512,
+        packName: String = "Open Mood Atlas",
+        cacheDigest: String = ""
+    ) {
+        self.stickerId = stickerId
+        self.category = category
+        self.title = title
+        self.mood = mood
+        self.emoji = emoji
+        self.mediaUrl = mediaUrl
+        self.previewUrl = previewUrl
+        self.animated = animated
+        self.transparentBg = transparentBg
+        self.width = width
+        self.height = height
+        self.packName = packName
+        self.cacheDigest = cacheDigest
+    }
+}
+
+public struct TelefamStickerCatalogResponseDto: Codable, Sendable {
+    public let items: [TelefamStickerItemDto]
+    public let nextCursor: String?
+    public let hasMore: Bool
+    public let totalCount: Int
+    public let sourceUrl: String
+}
+
+public struct TelefamWsAuthHelloDto: Codable, Sendable {
+    public let type: String
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+
+    public init(type: String = "AUTH", sessionToken: String, deviceFingerprintHash: String) {
+        self.type = type
+        self.sessionToken = sessionToken
+        self.deviceFingerprintHash = deviceFingerprintHash
+    }
+}
+
+public struct TelefamWsClientActionDto: Codable, Sendable {
+    public let type: String
+    public let peerUserId: String?
+    public let isTyping: Bool?
+    public let clientMessageId: String?
+    public let ciphertextType: Int?
+    public let ciphertextB64: String?
+    public let replyToMessageId: String?
+    public let contentKind: String?
+    public let messageIds: [String]?
+    public let receiptType: String?
+
+    public init(
+        type: String,
+        peerUserId: String? = nil,
+        isTyping: Bool? = nil,
+        clientMessageId: String? = nil,
+        ciphertextType: Int? = nil,
+        ciphertextB64: String? = nil,
+        replyToMessageId: String? = nil,
+        contentKind: String? = nil,
+        messageIds: [String]? = nil,
+        receiptType: String? = nil
+    ) {
+        self.type = type
+        self.peerUserId = peerUserId
+        self.isTyping = isTyping
+        self.clientMessageId = clientMessageId
+        self.ciphertextType = ciphertextType
+        self.ciphertextB64 = ciphertextB64
+        self.replyToMessageId = replyToMessageId
+        self.contentKind = contentKind
+        self.messageIds = messageIds
+        self.receiptType = receiptType
+    }
+}
+
+public struct TelefamWsServerEventDto: Codable, Sendable {
+    public let eventType: String
+    public let conversationId: String?
+    public let senderId: String?
+    public let isTyping: Bool?
+    public let isOnline: Bool?
+    public let lastSeenEpochMs: Int64?
+    public let receiptType: String?
+    public let messageIds: [String]?
+    public let timestampEpochMs: Int64?
+    public let message: TelefamChatMessageWireDto?
+}
+
+public enum TelefamChatDeliveryState: String, Codable, Sendable {
+    case pending = "PENDING"
+    case sent = "SENT"
+    case delivered = "DELIVERED"
+    case read = "READ"
+    case failed = "FAILED"
+}
+
+public struct TelefamDecryptedChatPayloadDto: Codable, Sendable, Equatable {
+    public let text: String
+    public let contentKind: String
+    public let stickerId: String?
+    public let stickerUrl: String?
+    public let stickerTitle: String?
+    public let stickerEmoji: String?
+    public let linkUrl: String?
+    public let docName: String?
+    public let replyToMessageId: String?
+    public let replyPreviewText: String?
+    public let replySenderName: String?
+
+    public init(
+        text: String = "",
+        contentKind: String = "TEXT",
+        stickerId: String? = nil,
+        stickerUrl: String? = nil,
+        stickerTitle: String? = nil,
+        stickerEmoji: String? = nil,
+        linkUrl: String? = nil,
+        docName: String? = nil,
+        replyToMessageId: String? = nil,
+        replyPreviewText: String? = nil,
+        replySenderName: String? = nil
+    ) {
+        self.text = text
+        self.contentKind = contentKind
+        self.stickerId = stickerId
+        self.stickerUrl = stickerUrl
+        self.stickerTitle = stickerTitle
+        self.stickerEmoji = stickerEmoji
+        self.linkUrl = linkUrl
+        self.docName = docName
+        self.replyToMessageId = replyToMessageId
+        self.replyPreviewText = replyPreviewText
+        self.replySenderName = replySenderName
+    }
+}
+
+public struct TelefamChatMessageItem: Codable, Sendable, Equatable, Identifiable {
+    public let messageId: String
+    public var conversationId: String
+    public let senderId: String
+    public let recipientId: String
+    public let isOutgoing: Bool
+    public let text: String
+    public let contentKind: String
+    public let stickerId: String?
+    public let stickerUrl: String?
+    public let stickerTitle: String?
+    public let stickerEmoji: String?
+    public let linkUrl: String?
+    public let docName: String?
+    public let replyToMessageId: String?
+    public let replyPreviewText: String?
+    public let replySenderName: String?
+    public var deliveryState: String
+    public var disappearingTtlSeconds: Int64
+    public var expiresAtEpochMs: Int64?
+    public let createdAtEpochMs: Int64
+    public var deliveredAtEpochMs: Int64?
+    public var readAtEpochMs: Int64?
+
+    public var id: String { messageId }
+
+    public init(
+        messageId: String,
+        conversationId: String,
+        senderId: String,
+        recipientId: String,
+        isOutgoing: Bool,
+        text: String,
+        contentKind: String = "TEXT",
+        stickerId: String? = nil,
+        stickerUrl: String? = nil,
+        stickerTitle: String? = nil,
+        stickerEmoji: String? = nil,
+        linkUrl: String? = nil,
+        docName: String? = nil,
+        replyToMessageId: String? = nil,
+        replyPreviewText: String? = nil,
+        replySenderName: String? = nil,
+        deliveryState: String = TelefamChatDeliveryState.pending.rawValue,
+        disappearingTtlSeconds: Int64 = 0,
+        expiresAtEpochMs: Int64? = nil,
+        createdAtEpochMs: Int64 = 0,
+        deliveredAtEpochMs: Int64? = nil,
+        readAtEpochMs: Int64? = nil
+    ) {
+        self.messageId = messageId
+        self.conversationId = conversationId
+        self.senderId = senderId
+        self.recipientId = recipientId
+        self.isOutgoing = isOutgoing
+        self.text = text
+        self.contentKind = contentKind
+        self.stickerId = stickerId
+        self.stickerUrl = stickerUrl
+        self.stickerTitle = stickerTitle
+        self.stickerEmoji = stickerEmoji
+        self.linkUrl = linkUrl
+        self.docName = docName
+        self.replyToMessageId = replyToMessageId
+        self.replyPreviewText = replyPreviewText
+        self.replySenderName = replySenderName
+        self.deliveryState = deliveryState
+        self.disappearingTtlSeconds = disappearingTtlSeconds
+        self.expiresAtEpochMs = expiresAtEpochMs
+        self.createdAtEpochMs = createdAtEpochMs
+        self.deliveredAtEpochMs = deliveredAtEpochMs
+        self.readAtEpochMs = readAtEpochMs
+    }
+}
+
+public struct TelefamConversationUiItem: Codable, Sendable, Equatable, Identifiable {
+    public var conversationId: String
+    public var peerProfile: TelefamContactSummaryDto
+    public var peerOnline: Bool
+    public var peerLastSeenEpochMs: Int64?
+    public var unreadCount: Int
+    public var mutedUntilEpochMs: Int64
+    public var disappearingTtlSeconds: Int64
+    public var lastMessagePreview: String
+    public var lastMessageContentKind: String
+    public var lastMessageSenderId: String?
+    public var lastMessageDeliveryState: String
+    public var lastMessageTimestampMs: Int64
+    public var peerJoinedNotice: Bool
+    public var updatedAtEpochMs: Int64
+
+    public var id: String { peerProfile.userId }
+
+    public init(
+        conversationId: String,
+        peerProfile: TelefamContactSummaryDto,
+        peerOnline: Bool = false,
+        peerLastSeenEpochMs: Int64? = nil,
+        unreadCount: Int = 0,
+        mutedUntilEpochMs: Int64 = 0,
+        disappearingTtlSeconds: Int64 = 0,
+        lastMessagePreview: String = "",
+        lastMessageContentKind: String = "TEXT",
+        lastMessageSenderId: String? = nil,
+        lastMessageDeliveryState: String = TelefamChatDeliveryState.sent.rawValue,
+        lastMessageTimestampMs: Int64 = 0,
+        peerJoinedNotice: Bool = false,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.conversationId = conversationId
+        self.peerProfile = peerProfile
+        self.peerOnline = peerOnline
+        self.peerLastSeenEpochMs = peerLastSeenEpochMs
+        self.unreadCount = unreadCount
+        self.mutedUntilEpochMs = mutedUntilEpochMs
+        self.disappearingTtlSeconds = disappearingTtlSeconds
+        self.lastMessagePreview = lastMessagePreview
+        self.lastMessageContentKind = lastMessageContentKind
+        self.lastMessageSenderId = lastMessageSenderId
+        self.lastMessageDeliveryState = lastMessageDeliveryState
+        self.lastMessageTimestampMs = lastMessageTimestampMs
+        self.peerJoinedNotice = peerJoinedNotice
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+}
+
 public protocol TelefamAuthApi: Sendable {
     func sendOtp(phoneE164: String, countryIso: String, deviceFpHash: String) async -> Result<TelefamSendOtpResponseDto, TelefamApiFailure>
     func verifyOtp(challengeId: String, phoneE164: String, otpCode: String, deviceFpHash: String) async -> Result<TelefamAuthSessionResponseDto, TelefamApiFailure>
@@ -474,6 +1021,19 @@ public protocol TelefamAuthApi: Sendable {
     func updatePrivacySettings(_ request: TelefamUpdatePrivacyRequestDto) async -> Result<TelefamPrivacySettingsDto, TelefamApiFailure>
     func fetchAppearanceSettings(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamAppearanceSettingsDto, TelefamApiFailure>
     func updateAppearanceSettings(_ request: TelefamUpdateAppearanceRequestDto) async -> Result<TelefamAppearanceSettingsDto, TelefamApiFailure>
+    func registerE2eeKeys(_ request: TelefamRegisterE2eeKeysRequestDto) async -> Result<TelefamRegisterE2eeKeysResponseDto, TelefamApiFailure>
+    func fetchE2eeBundle(_ request: TelefamFetchE2eeBundleRequestDto) async -> Result<TelefamE2eePreKeyBundleDto, TelefamApiFailure>
+    func saveE2eeBackup(_ request: TelefamSaveE2eeBackupRequestDto) async -> Result<TelefamE2eeBackupDto, TelefamApiFailure>
+    func restoreE2eeBackup(_ request: TelefamRestoreE2eeBackupRequestDto) async -> Result<TelefamE2eeBackupDto, TelefamApiFailure>
+    func listConversations(_ request: TelefamListConversationsRequestDto) async -> Result<TelefamListConversationsResponseDto, TelefamApiFailure>
+    func listMessages(_ request: TelefamListMessagesRequestDto) async -> Result<TelefamListMessagesResponseDto, TelefamApiFailure>
+    func sendChatMessage(_ request: TelefamSendChatMessageRequestDto) async -> Result<TelefamChatMessageWireDto, TelefamApiFailure>
+    func sendChatReceipt(_ request: TelefamChatReceiptRequestDto) async -> Result<TelefamChatReceiptResponseDto, TelefamApiFailure>
+    func updateChatPreferences(_ request: TelefamUpdateChatPrefsRequestDto) async -> Result<TelefamChatPrefsResponseDto, TelefamApiFailure>
+    func listChatMediaHistory(_ request: TelefamChatMediaHistoryRequestDto) async -> Result<TelefamChatMediaHistoryResponseDto, TelefamApiFailure>
+    func queryStickerCatalog(_ request: TelefamStickerCatalogRequestDto) async -> Result<TelefamStickerCatalogResponseDto, TelefamApiFailure>
+    func downloadAssetBytes(urlString: String) async -> Data?
+    func buildWebSocketUrl() -> URL?
 }
 
 public final class TelefamEncryptedApiClient: TelefamAuthApi {
@@ -502,6 +1062,41 @@ public final class TelefamEncryptedApiClient: TelefamAuthApi {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard raw.count == 64 else { return nil }
         return TelefamNativeBridge.hexToData(raw)
+    }
+
+    public func buildWebSocketUrl() -> URL? {
+        let baseUrl = configuredBaseUrl()
+        guard !baseUrl.isEmpty else { return nil }
+        let wsBase: String
+        if baseUrl.hasPrefix("https://") {
+            wsBase = "wss://" + baseUrl.dropFirst("https://".count)
+        } else if baseUrl.hasPrefix("http://") {
+            wsBase = "ws://" + baseUrl.dropFirst("http://".count)
+        } else {
+            return nil
+        }
+        return URL(string: "\(wsBase)/ws/v1/chat")
+    }
+
+    public func downloadAssetBytes(urlString: String) async -> Data? {
+        guard TelefamNetworkMonitor.shared.isConnected,
+              let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  !data.isEmpty,
+                  data.count <= 4 * 1024 * 1024 else {
+                return nil
+            }
+            return data
+        } catch {
+            return nil
+        }
     }
 
     public func sendOtp(
@@ -713,6 +1308,116 @@ public final class TelefamEncryptedApiClient: TelefamAuthApi {
     ) async -> Result<TelefamAppearanceSettingsDto, TelefamApiFailure> {
         await executeEncryptedPost(
             route: "/api/v1/settings/appearance/update",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func registerE2eeKeys(
+        _ request: TelefamRegisterE2eeKeysRequestDto
+    ) async -> Result<TelefamRegisterE2eeKeysResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/e2ee/keys/register",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func fetchE2eeBundle(
+        _ request: TelefamFetchE2eeBundleRequestDto
+    ) async -> Result<TelefamE2eePreKeyBundleDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/e2ee/keys/bundle",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func saveE2eeBackup(
+        _ request: TelefamSaveE2eeBackupRequestDto
+    ) async -> Result<TelefamE2eeBackupDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/e2ee/backup/save",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func restoreE2eeBackup(
+        _ request: TelefamRestoreE2eeBackupRequestDto
+    ) async -> Result<TelefamE2eeBackupDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/e2ee/backup/restore",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func listConversations(
+        _ request: TelefamListConversationsRequestDto
+    ) async -> Result<TelefamListConversationsResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/chat/conversations/list",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func listMessages(
+        _ request: TelefamListMessagesRequestDto
+    ) async -> Result<TelefamListMessagesResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/chat/messages/list",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func sendChatMessage(
+        _ request: TelefamSendChatMessageRequestDto
+    ) async -> Result<TelefamChatMessageWireDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/chat/messages/send",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func sendChatReceipt(
+        _ request: TelefamChatReceiptRequestDto
+    ) async -> Result<TelefamChatReceiptResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/chat/messages/receipt",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func updateChatPreferences(
+        _ request: TelefamUpdateChatPrefsRequestDto
+    ) async -> Result<TelefamChatPrefsResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/chat/preferences/update",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func listChatMediaHistory(
+        _ request: TelefamChatMediaHistoryRequestDto
+    ) async -> Result<TelefamChatMediaHistoryResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/chat/history/media",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func queryStickerCatalog(
+        _ request: TelefamStickerCatalogRequestDto
+    ) async -> Result<TelefamStickerCatalogResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/stickers/catalog",
             payload: request,
             deviceFpHash: request.deviceFingerprintHash
         )

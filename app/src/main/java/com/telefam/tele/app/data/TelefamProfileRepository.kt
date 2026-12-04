@@ -416,12 +416,20 @@ class TelefamProfileRepository(
 
         syncPendingOperations()
 
-        val activeSession = ensureValidAccessToken()
+        var activeSession = ensureValidAccessToken()
             ?: return TelefamResult.Failure(
                 TelefamApiFailure.Unauthorized(genericErrorMessageProvider())
             )
         val fpHash = deviceFingerprintProvider()
-        return when (val result = authApi.fetchProfile(activeSession.sessionToken, fpHash)) {
+        var result = authApi.fetchProfile(activeSession.sessionToken, fpHash)
+        if (result is TelefamResult.Failure && result.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(activeSession.sessionToken)
+            if (refreshed != null) {
+                activeSession = refreshed
+                result = authApi.fetchProfile(activeSession.sessionToken, fpHash)
+            }
+        }
+        return when (result) {
             is TelefamResult.Success -> {
                 val remote = result.data
                 val pending = profileDao.getPendingOps(userId)
@@ -751,9 +759,9 @@ class TelefamProfileRepository(
 
     override suspend fun refreshSettings(userId: String) {
         if (!isNetworkAvailable()) return
-        val session = ensureValidAccessToken() ?: return
+        var session = ensureValidAccessToken() ?: return
         val fpHash = deviceFingerprintProvider()
-        val req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+        var req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
 
         val pending = profileDao.getPendingOps(userId)
         val hasPendingPrivacy = pending.any { it.opType == OP_UPDATE_PRIVACY }
@@ -762,16 +770,27 @@ class TelefamProfileRepository(
         val currentBundle = profileDao.getSettingsOnce(userId)?.let { decryptSettingsEntity(it) }
             ?: TelefamCachedSettingsBundleDto()
 
-        val fetchedPrivacy = if (!hasPendingPrivacy) {
-            (authApi.fetchPrivacySettings(req) as? TelefamResult.Success)?.data
-        } else {
-            null
+        var privacyRes = if (!hasPendingPrivacy) authApi.fetchPrivacySettings(req) else null
+        if (privacyRes is TelefamResult.Failure && privacyRes.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(session.sessionToken)
+            if (refreshed != null) {
+                session = refreshed
+                req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+                privacyRes = authApi.fetchPrivacySettings(req)
+            }
         }
-        val fetchedAppearance = if (!hasPendingAppearance) {
-            (authApi.fetchAppearanceSettings(req) as? TelefamResult.Success)?.data
-        } else {
-            null
+        val fetchedPrivacy = (privacyRes as? TelefamResult.Success)?.data
+
+        var appearanceRes = if (!hasPendingAppearance) authApi.fetchAppearanceSettings(req) else null
+        if (appearanceRes is TelefamResult.Failure && appearanceRes.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(session.sessionToken)
+            if (refreshed != null) {
+                session = refreshed
+                req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+                appearanceRes = authApi.fetchAppearanceSettings(req)
+            }
         }
+        val fetchedAppearance = (appearanceRes as? TelefamResult.Success)?.data
 
         if (fetchedPrivacy != null || fetchedAppearance != null) {
             val next = currentBundle.copy(
@@ -901,7 +920,7 @@ class TelefamProfileRepository(
                         }
                         is TelefamResult.Failure -> {
                             if (res.error is TelefamApiFailure.Unauthorized) {
-                                activeSession = forceRefreshSession() ?: return@withLock false
+                                activeSession = forceRefreshSession(activeSession.sessionToken) ?: return@withLock false
                                 allSucceeded = false
                             } else {
                                 allSucceeded = false
@@ -1149,7 +1168,7 @@ class TelefamProfileRepository(
     ): Boolean {
         return when (error) {
             is TelefamApiFailure.Unauthorized -> {
-                val refreshed = forceRefreshSession() ?: return false
+                val refreshed = forceRefreshSession(null) ?: return false
                 onRefreshSession(refreshed)
                 true
             }
@@ -1308,24 +1327,29 @@ class TelefamProfileRepository(
     }
 
     private suspend fun ensureValidAccessToken(): TelefamAuthSessionResponseDto? {
-        val cached = sessionStorage.loadSession() ?: return null
-        val now = System.currentTimeMillis()
-        if (now + 120_000L < cached.expiresAtEpochMs) {
-            return cached
+        return when (
+            val outcome = TelefamSessionRefreshCoordinator.ensureValidAccessToken(
+                sessionStorage = sessionStorage,
+                authApi = authApi,
+                deviceFpHashProvider = deviceFingerprintProvider
+            )
+        ) {
+            is TelefamSessionRefreshOutcome.Valid -> outcome.session
+            else -> null
         }
-        return forceRefreshSession()
     }
 
-    private suspend fun forceRefreshSession(): TelefamAuthSessionResponseDto? {
-        val cached = sessionStorage.loadSession() ?: return null
-        if (cached.refreshToken.isBlank()) return cached
-        val fpHash = deviceFingerprintProvider()
-        return when (val res = authApi.refreshSession(cached.refreshToken, fpHash)) {
-            is TelefamResult.Success -> {
-                sessionStorage.saveSession(res.data)
-                res.data
-            }
-            is TelefamResult.Failure -> null
+    private suspend fun forceRefreshSession(failedAccessToken: String? = null): TelefamAuthSessionResponseDto? {
+        return when (
+            val outcome = TelefamSessionRefreshCoordinator.forceRefreshSession(
+                sessionStorage = sessionStorage,
+                authApi = authApi,
+                failedAccessToken = failedAccessToken,
+                deviceFpHashProvider = deviceFingerprintProvider
+            )
+        ) {
+            is TelefamSessionRefreshOutcome.Valid -> outcome.session
+            else -> null
         }
     }
 

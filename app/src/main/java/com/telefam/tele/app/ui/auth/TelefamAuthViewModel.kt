@@ -2,6 +2,9 @@ package com.telefam.tele.app.ui.auth
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.telefam.tele.app.R
@@ -37,6 +40,8 @@ import com.telefam.tele.app.data.TelefamProfileStoreApi
 import com.telefam.tele.app.data.TelefamResult
 import com.telefam.tele.app.data.TelefamSafetyNumberSummary
 import com.telefam.tele.app.data.TelefamSendSoundPlayer
+import com.telefam.tele.app.data.TelefamSessionRefreshCoordinator
+import com.telefam.tele.app.data.TelefamSessionRefreshOutcome
 import com.telefam.tele.app.data.TelefamSessionStorage
 import com.telefam.tele.app.data.TelefamSignalEngine
 import com.telefam.tele.app.data.TelefamStickerItemDto
@@ -239,10 +244,61 @@ class TelefamAuthViewModel(
     private var contactsLoadJob: Job? = null
     private var stickersSearchJob: Job? = null
     private var stickersLoadJob: Job? = null
+    private var sessionUpdatesJob: Job? = null
+    private var proactiveRefreshJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastResolvedAvatarKey: String? = null
 
     init {
+        observeCoordinatorSessionUpdates()
+        registerConnectivityWatcher()
         restoreEncryptedSessionOnLaunch()
+    }
+
+    private fun observeCoordinatorSessionUpdates() {
+        sessionUpdatesJob?.cancel()
+        sessionUpdatesJob = viewModelScope.launch {
+            TelefamSessionRefreshCoordinator.sessionUpdates.collect { updatedSession ->
+                val currentUserId = _uiState.value.session?.userId
+                if (currentUserId == updatedSession.userId) {
+                    _uiState.update { it.copy(session = updatedSession) }
+                    val fpHash = runCatching { fingerprintProvider.getDeviceFingerprintHash() }.getOrNull()
+                    if (fpHash != null) {
+                        webSocketClient.updateCredentials(updatedSession.sessionToken, fpHash)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun registerConnectivityWatcher() {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (_uiState.value.step == TelefamAuthStep.AUTHENTICATED) {
+                    syncPendingOnResume()
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }
+    }
+
+    private fun startProactiveSessionRefreshLoop() {
+        proactiveRefreshJob?.cancel()
+        proactiveRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(4 * 60_000L)
+                val current = _uiState.value.session ?: break
+                if (_uiState.value.step != TelefamAuthStep.AUTHENTICATED) break
+                if (current.refreshToken.isNotBlank() && clockMs() + 180_000L >= current.expiresAtEpochMs) {
+                    refreshSessionSilently(current)
+                }
+            }
+        }
     }
 
     private fun restoreEncryptedSessionOnLaunch() {
@@ -265,16 +321,18 @@ class TelefamAuthViewModel(
                         session = cachedSession
                     )
                 }
-                startAuthenticatedChatServices(cachedSession)
-                // Silently rotate refresh token if access token is expired or within 2 minutes of expiry
-                if (cachedSession.refreshToken.isNotBlank() &&
+                // Rotate expired access token BEFORE publishing E2EE keys or connecting WebSocket
+                val effectiveSession = if (cachedSession.refreshToken.isNotBlank() &&
                     now + 120_000L >= cachedSession.expiresAtEpochMs
                 ) {
-                    refreshSessionSilently(cachedSession)
+                    refreshSessionSilently(cachedSession) ?: return@launch
+                } else {
+                    cachedSession
                 }
-                // Sync any queued offline edits if network is available
+                startAuthenticatedChatServices(effectiveSession)
+                startProactiveSessionRefreshLoop()
                 profileStore.syncPendingOperations()
-                profileStore.refreshSettings(cachedSession.userId)
+                profileStore.refreshSettings(effectiveSession.userId)
             } else {
                 if (cachedSession != null) {
                     sessionStorage.clearSession()
@@ -377,6 +435,26 @@ class TelefamAuthViewModel(
         val session = _uiState.value.session ?: return
         val userId = session.userId
         viewModelScope.launch(Dispatchers.IO) {
+            val latestSession = when (
+                val refreshOutcome = TelefamSessionRefreshCoordinator.ensureValidAccessToken(
+                    sessionStorage = sessionStorage,
+                    authApi = authApi,
+                    deviceFpHashProvider = { fingerprintProvider.getDeviceFingerprintHash() },
+                    clockMs = clockMs
+                )
+            ) {
+                is TelefamSessionRefreshOutcome.Valid -> refreshOutcome.session
+                is TelefamSessionRefreshOutcome.Unauthorized -> {
+                    if (networkCheck()) {
+                        handleConfirmedUnauthorizedLogout(userId)
+                    }
+                    return@launch
+                }
+                TelefamSessionRefreshOutcome.TransientFailure -> session
+            }
+            _uiState.update { it.copy(session = latestSession) }
+            val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+            signalEngine.ensureInitializedAndBackedUp(latestSession, fpHash)
             profileStore.syncPendingOperations()
             chatRepository.syncPendingChatOps()
             profileStore.refreshSettings(userId)
@@ -402,8 +480,9 @@ class TelefamAuthViewModel(
                 )
             }
             if (!webSocketClient.isConnected.value) {
-                val fpHash = fingerprintProvider.getDeviceFingerprintHash()
-                webSocketClient.connect(session.sessionToken, fpHash)
+                webSocketClient.connect(latestSession.sessionToken, fpHash)
+            } else {
+                webSocketClient.updateCredentials(latestSession.sessionToken, fpHash)
             }
         }
     }
@@ -584,6 +663,15 @@ class TelefamAuthViewModel(
     fun sendGreetingSticker() {
         val foxSticker = TelefamStickerRepository.fallbackBuiltinStickers().first()
         sendStickerMessage(foxSticker, null)
+    }
+
+    fun retryChatMessage(message: TelefamChatMessageItem) {
+        val session = _uiState.value.session ?: return
+        val peer = _uiState.value.activeChatPeer ?: return
+        TelefamSendSoundPlayer.playSendChime()
+        viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.retryFailedMessage(session.userId, peer, message.messageId)
+        }
     }
 
     fun updateTypingState(isTyping: Boolean) {
@@ -880,46 +968,55 @@ class TelefamAuthViewModel(
         }
     }
 
-    private suspend fun refreshSessionSilently(currentSession: TelefamAuthSessionResponseDto) {
-        if (currentSession.refreshToken.isBlank()) return
-        val fpHash = fingerprintProvider.getDeviceFingerprintHash()
-        when (val result = authApi.refreshSession(currentSession.refreshToken, fpHash)) {
-            is TelefamResult.Success -> {
-                sessionStorage.saveSession(result.data)
-                _uiState.update { it.copy(session = result.data) }
+    private suspend fun refreshSessionSilently(
+        currentSession: TelefamAuthSessionResponseDto
+    ): TelefamAuthSessionResponseDto? {
+        if (currentSession.refreshToken.isBlank()) return currentSession
+        return when (
+            val outcome = TelefamSessionRefreshCoordinator.ensureValidAccessToken(
+                sessionStorage = sessionStorage,
+                authApi = authApi,
+                deviceFpHashProvider = { fingerprintProvider.getDeviceFingerprintHash() },
+                clockMs = clockMs
+            )
+        ) {
+            is TelefamSessionRefreshOutcome.Valid -> {
+                _uiState.update { it.copy(session = outcome.session) }
+                val fpHash = fingerprintProvider.getDeviceFingerprintHash()
+                webSocketClient.updateCredentials(outcome.session.sessionToken, fpHash)
+                outcome.session
             }
-
-            is TelefamResult.Failure -> {
-                when (result.error) {
-                    is TelefamApiFailure.Unauthorized -> {
-                        profileObserverJob?.cancel()
-                        settingsObserverJob?.cancel()
-                        conversationsObserverJob?.cancel()
-                        chatMessagesObserverJob?.cancel()
-                        wsEventsJob?.cancel()
-                        webSocketClient.disconnect()
-                        profileStore.clearProfileCache(currentSession.userId)
-                        chatRepository.clearChatDataForUser(currentSession.userId)
-                        sessionStorage.clearSession()
-                        val detected = TelefamCountryDetector.detect(getApplication())
-                        _uiState.update { state ->
-                            TelefamAuthUiState(
-                                isInitializing = false,
-                                themeMode = state.themeMode,
-                                selectedCountry = detected.country,
-                                suggestedCountry = detected.country,
-                                detectedSignals = detected.matchedSignals
-                            )
-                        }
-                    }
-
-                    is TelefamApiFailure.NoInternet,
-                    is TelefamApiFailure.GenericError,
-                    is TelefamApiFailure.CooldownActive -> {
-                        // Offline or transient failure: preserve encrypted offline session
-                    }
-                }
+            is TelefamSessionRefreshOutcome.Unauthorized -> {
+                handleConfirmedUnauthorizedLogout(currentSession.userId)
+                null
             }
+            TelefamSessionRefreshOutcome.TransientFailure -> {
+                // Offline or transient failure: preserve encrypted offline session
+                currentSession
+            }
+        }
+    }
+
+    private suspend fun handleConfirmedUnauthorizedLogout(userId: String) {
+        proactiveRefreshJob?.cancel()
+        profileObserverJob?.cancel()
+        settingsObserverJob?.cancel()
+        conversationsObserverJob?.cancel()
+        chatMessagesObserverJob?.cancel()
+        wsEventsJob?.cancel()
+        webSocketClient.disconnect()
+        profileStore.clearProfileCache(userId)
+        chatRepository.clearChatDataForUser(userId)
+        sessionStorage.clearSession()
+        val detected = TelefamCountryDetector.detect(getApplication())
+        _uiState.update { state ->
+            TelefamAuthUiState(
+                isInitializing = false,
+                themeMode = state.themeMode,
+                selectedCountry = detected.country,
+                suggestedCountry = detected.country,
+                detectedSignals = detected.matchedSignals
+            )
         }
     }
 
@@ -1487,6 +1584,7 @@ class TelefamAuthViewModel(
                     profileStore.seedInitialProfile(result.data)
                     observeActiveUserProfile(result.data.userId)
                     startAuthenticatedChatServices(result.data)
+                    startProactiveSessionRefreshLoop()
                     _uiState.update {
                         it.copy(
                             step = TelefamAuthStep.AUTHENTICATED,
@@ -1530,6 +1628,7 @@ class TelefamAuthViewModel(
                             profileStore.seedInitialProfile(apiRes.data)
                             observeActiveUserProfile(apiRes.data.userId)
                             startAuthenticatedChatServices(apiRes.data)
+                            startProactiveSessionRefreshLoop()
                             _uiState.update {
                                 it.copy(
                                     step = TelefamAuthStep.AUTHENTICATED,
@@ -1642,6 +1741,13 @@ class TelefamAuthViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        proactiveRefreshJob?.cancel()
+        sessionUpdatesJob?.cancel()
+        networkCallback?.let { cb ->
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         tickerJob?.cancel()
         profileObserverJob?.cancel()
         settingsObserverJob?.cancel()

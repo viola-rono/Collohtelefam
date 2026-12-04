@@ -196,6 +196,7 @@ fun TelefamHomeScreen(
     onStickerSearchQueryChange: (String) -> Unit = {},
     onLoadMoreStickers: () -> Unit = {},
     onRequestStickerPreviewBytes: (TelefamStickerItemDto) -> Unit = {},
+    onRetryChatMessage: (TelefamChatMessageItem) -> Unit = {},
     onSelectTab: (TelefamHomeTab) -> Unit,
     onToggleTheme: (currentlyDark: Boolean) -> Unit,
     onSignOut: () -> Unit
@@ -386,6 +387,7 @@ fun TelefamHomeScreen(
                                 onStickerSearchQueryChange = onStickerSearchQueryChange,
                                 onLoadMoreStickers = onLoadMoreStickers,
                                 onRequestStickerPreviewBytes = onRequestStickerPreviewBytes,
+                                onRetryMessage = onRetryChatMessage,
                                 onComingSoon = ::showComingSoon,
                                 modifier = Modifier
                                     .weight(1f)
@@ -601,6 +603,7 @@ fun TelefamHomeScreen(
                                 onStickerSearchQueryChange = onStickerSearchQueryChange,
                                 onLoadMoreStickers = onLoadMoreStickers,
                                 onRequestStickerPreviewBytes = onRequestStickerPreviewBytes,
+                                onRetryMessage = onRetryChatMessage,
                                 onComingSoon = ::showComingSoon,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1173,14 +1176,15 @@ private fun HomeConversationRow(
                     Spacer(modifier = Modifier.width(8.dp))
                     if (conversation.lastMessageSenderId == ownerUserId && !showJoined) {
                         val statusIcon = when (conversation.lastMessageDeliveryState) {
+                            TelefamChatDeliveryState.FAILED.name -> TelefamLucideIcons.AlertCircle
                             TelefamChatDeliveryState.PENDING.name -> TelefamLucideIcons.Clock
                             TelefamChatDeliveryState.SENT.name -> TelefamLucideIcons.Check
                             else -> TelefamLucideIcons.CheckCheck
                         }
-                        val statusTint = if (conversation.lastMessageDeliveryState == TelefamChatDeliveryState.READ.name) {
-                            Color(0xFF38BDF8)
-                        } else {
-                            colors.homeMutedText
+                        val statusTint = when (conversation.lastMessageDeliveryState) {
+                            TelefamChatDeliveryState.FAILED.name -> colors.brandCrimson
+                            TelefamChatDeliveryState.READ.name -> Color(0xFF38BDF8)
+                            else -> colors.homeMutedText
                         }
                         Icon(
                             imageVector = statusIcon,

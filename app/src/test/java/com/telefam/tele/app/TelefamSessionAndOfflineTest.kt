@@ -5,6 +5,9 @@ import com.telefam.tele.app.data.TelefamAuthSessionResponseDto
 import com.telefam.tele.app.data.TelefamCipherBox
 import com.telefam.tele.app.data.TelefamSessionStorage
 import com.telefam.tele.app.data.TelefamThemeMode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -127,5 +130,99 @@ class TelefamSessionAndOfflineTest {
         assertEquals(TelefamThemeMode.DARK, store.loadThemeMode())
         store.saveThemeMode(TelefamThemeMode.LIGHT)
         assertEquals(TelefamThemeMode.LIGHT, store.loadThemeMode())
+    }
+
+    @Test
+    fun `single flight session refresh coordinator serializes concurrent callers and caches new tokens`() = runTest {
+        val store = FakeEncryptedSessionStorage(JvmAesGcmCipherBox())
+        var now = 1_700_000_000_000L
+        store.saveSession(
+            TelefamAuthSessionResponseDto(
+                userId = "user-99",
+                sessionToken = "tok-old",
+                refreshToken = "ref-old",
+                authMethod = "GOOGLE",
+                displayIdentifier = "user@telefam.app",
+                expiresAtEpochMs = now + 30_000L, // inside 120s proactive refresh window
+                refreshExpiresAtEpochMs = now + 90L * 24 * 60 * 60 * 1000L
+            )
+        )
+        var refreshCalls = 0
+        val fakeApi = object : com.telefam.tele.app.data.TelefamAuthApi {
+            override suspend fun refreshSession(refreshToken: String, deviceFpHash: String): com.telefam.tele.app.data.TelefamResult<TelefamAuthSessionResponseDto> {
+                refreshCalls += 1
+                kotlinx.coroutines.delay(25L)
+                return com.telefam.tele.app.data.TelefamResult.Success(
+                    TelefamAuthSessionResponseDto(
+                        userId = "user-99",
+                        sessionToken = "tok-new-$refreshCalls",
+                        refreshToken = "ref-new-$refreshCalls",
+                        authMethod = "GOOGLE",
+                        displayIdentifier = "user@telefam.app",
+                        expiresAtEpochMs = now + 3_600_000L,
+                        refreshExpiresAtEpochMs = now + 90L * 24 * 60 * 60 * 1000L
+                    )
+                )
+            }
+            override suspend fun sendOtp(phoneE164: String, countryIso: String, deviceFpHash: String) = throw NotImplementedError()
+            override suspend fun verifyOtp(challengeId: String, phoneE164: String, otpCode: String, deviceFpHash: String) = throw NotImplementedError()
+            override suspend fun authenticateWithGoogle(idToken: String, deviceFpHash: String) = throw NotImplementedError()
+            override suspend fun logout(sessionToken: String, deviceFpHash: String, refreshToken: String?) = com.telefam.tele.app.data.TelefamResult.Success(Unit)
+            override suspend fun fetchProfile(sessionToken: String, deviceFpHash: String) = throw NotImplementedError()
+            override suspend fun updateProfile(request: com.telefam.tele.app.data.TelefamUpdateProfileRequestDto) = throw NotImplementedError()
+            override suspend fun uploadSanitizedMedia(request: com.telefam.tele.app.data.TelefamUploadMediaRequestDto) = throw NotImplementedError()
+            override suspend fun downloadSanitizedMedia(sessionToken: String, deviceFpHash: String, mediaId: String) = throw NotImplementedError()
+            override suspend fun listContactsDirectory(request: com.telefam.tele.app.data.TelefamContactsDirectoryRequestDto) = throw NotImplementedError()
+            override suspend fun fetchContactProfile(request: com.telefam.tele.app.data.TelefamViewUserProfileRequestDto) = throw NotImplementedError()
+            override suspend fun mutateFollow(request: com.telefam.tele.app.data.TelefamFollowActionRequestDto) = throw NotImplementedError()
+            override suspend fun setContactNickname(request: com.telefam.tele.app.data.TelefamSetNicknameRequestDto) = throw NotImplementedError()
+            override suspend fun setUserBlockState(request: com.telefam.tele.app.data.TelefamBlockUserRequestDto) = throw NotImplementedError()
+            override suspend fun submitUserReport(request: com.telefam.tele.app.data.TelefamReportUserRequestDto) = throw NotImplementedError()
+            override suspend fun fetchPrivacySettings(request: com.telefam.tele.app.data.TelefamGetSettingsRequestDto) = throw NotImplementedError()
+            override suspend fun updatePrivacySettings(request: com.telefam.tele.app.data.TelefamUpdatePrivacyRequestDto) = throw NotImplementedError()
+            override suspend fun fetchAppearanceSettings(request: com.telefam.tele.app.data.TelefamGetSettingsRequestDto) = throw NotImplementedError()
+            override suspend fun updateAppearanceSettings(request: com.telefam.tele.app.data.TelefamUpdateAppearanceRequestDto) = throw NotImplementedError()
+            override suspend fun registerE2eeKeys(request: com.telefam.tele.app.data.TelefamRegisterE2eeKeysRequestDto) = throw NotImplementedError()
+            override suspend fun fetchE2eeBundle(request: com.telefam.tele.app.data.TelefamFetchE2eeBundleRequestDto) = throw NotImplementedError()
+            override suspend fun saveE2eeBackup(request: com.telefam.tele.app.data.TelefamSaveE2eeBackupRequestDto) = throw NotImplementedError()
+            override suspend fun restoreE2eeBackup(request: com.telefam.tele.app.data.TelefamRestoreE2eeBackupRequestDto) = throw NotImplementedError()
+            override suspend fun listConversations(request: com.telefam.tele.app.data.TelefamListConversationsRequestDto) = throw NotImplementedError()
+            override suspend fun listMessages(request: com.telefam.tele.app.data.TelefamListMessagesRequestDto) = throw NotImplementedError()
+            override suspend fun sendChatMessage(request: com.telefam.tele.app.data.TelefamSendChatMessageRequestDto) = throw NotImplementedError()
+            override suspend fun markChatReceipt(request: com.telefam.tele.app.data.TelefamChatReceiptRequestDto) = throw NotImplementedError()
+            override suspend fun updateChatPreferences(request: com.telefam.tele.app.data.TelefamUpdateChatPrefsRequestDto) = throw NotImplementedError()
+            override suspend fun listChatMediaHistory(request: com.telefam.tele.app.data.TelefamChatMediaHistoryRequestDto) = throw NotImplementedError()
+            override suspend fun queryStickerCatalog(request: com.telefam.tele.app.data.TelefamStickerCatalogRequestDto) = throw NotImplementedError()
+        }
+
+        val results = coroutineScope {
+            val scope = this
+            (1..3).map {
+                scope.async {
+                    com.telefam.tele.app.data.TelefamSessionRefreshCoordinator.ensureValidAccessToken(
+                        sessionStorage = store,
+                        authApi = fakeApi,
+                        deviceFpHashProvider = { "fp-1" },
+                        clockMs = { now }
+                    )
+                }
+            }.awaitAll()
+        }
+        assertEquals(1, refreshCalls)
+        results.forEach { outcome ->
+            val valid = outcome as com.telefam.tele.app.data.TelefamSessionRefreshOutcome.Valid
+            assertEquals("tok-new-1", valid.session.sessionToken)
+        }
+
+        // Calling forceRefreshSession with the stale access token short-circuits without hitting the server again
+        val forced = com.telefam.tele.app.data.TelefamSessionRefreshCoordinator.forceRefreshSession(
+            sessionStorage = store,
+            authApi = fakeApi,
+            failedAccessToken = "tok-old",
+            deviceFpHashProvider = { "fp-1" },
+            clockMs = { now }
+        )
+        assertEquals(1, refreshCalls)
+        assertEquals("tok-new-1", (forced as com.telefam.tele.app.data.TelefamSessionRefreshOutcome.Valid).session.sessionToken)
     }
 }

@@ -330,11 +330,13 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
             return .failure(.noInternet(message: TelefamErrorMapper.noInternetMessage))
         }
         _ = await syncPendingOperations()
-        guard let activeSession = await ensureValidAccessToken() else {
+        guard let initialSession = await ensureValidAccessToken() else {
             return .failure(.unauthorized(message: TelefamErrorMapper.genericErrorMessage))
         }
         let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-        let result = await authApi.fetchProfile(sessionToken: activeSession.sessionToken, deviceFpHash: fpHash)
+        let (activeSession, result) = await withAuthRetry(initialSession: initialSession) { sess in
+            await authApi.fetchProfile(sessionToken: sess.sessionToken, deviceFpHash: fpHash)
+        }
         if case .success(let remote) = result {
             let pending = loadPendingOps().filter { $0.userId == userId }
             if pending.isEmpty {
@@ -370,16 +372,20 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     removePendingOp(opId: op.opId)
                     continue
                 }
-                let req = TelefamUploadMediaRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    mediaType: mediaOp.mediaType,
-                    slotIndex: mediaOp.slotIndex,
-                    fileExtension: "jpg",
-                    rawBytesB64: bytes.base64EncodedString(),
-                    clientSha256: mediaOp.clientSha256
-                )
-                let res = await authApi.uploadSanitizedMedia(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.uploadSanitizedMedia(
+                        TelefamUploadMediaRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            mediaType: mediaOp.mediaType,
+                            slotIndex: mediaOp.slotIndex,
+                            fileExtension: "jpg",
+                            rawBytesB64: bytes.base64EncodedString(),
+                            clientSha256: mediaOp.clientSha256
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success(let uploaded):
                     let serverId = uploaded.mediaId
@@ -392,10 +398,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     saveEncryptedProfile(uploaded.profile)
 
                 case .failure(let err):
-                    if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                    }
+                    if case .unauthorized = err { return false }
                     allSucceeded = false
                 }
 
@@ -415,18 +418,22 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     return id.hasPrefix("local_") ? nil : id
                 }
 
-                let req = TelefamUpdateProfileRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    displayName: profOp.displayName,
-                    username: profOp.username,
-                    bio: profOp.bio,
-                    gender: profOp.gender,
-                    countryIso: profOp.countryIso,
-                    backgroundMediaIds: mappedBgs,
-                    removeAvatar: profOp.removeAvatar
-                )
-                let res = await authApi.updateProfile(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.updateProfile(
+                        TelefamUpdateProfileRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            displayName: profOp.displayName,
+                            username: profOp.username,
+                            bio: profOp.bio,
+                            gender: profOp.gender,
+                            countryIso: profOp.countryIso,
+                            backgroundMediaIds: mappedBgs,
+                            removeAvatar: profOp.removeAvatar
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success(let updated):
                     removePendingOp(opId: op.opId)
@@ -434,9 +441,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
 
                 case .failure(let err):
                     if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                        allSucceeded = false
+                        return false
                     } else if case .noInternet = err {
                         return false
                     } else {
@@ -458,13 +463,17 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     removePendingOp(opId: op.opId)
                     continue
                 }
-                let req = TelefamFollowActionRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    targetUserId: payload.targetUserId,
-                    follow: payload.follow
-                )
-                let res = await authApi.mutateFollow(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.mutateFollow(
+                        TelefamFollowActionRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            targetUserId: payload.targetUserId,
+                            follow: payload.follow
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success(let resp):
                     removePendingOp(opId: op.opId)
@@ -472,9 +481,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     saveEncryptedProfile(resp.ownerProfile)
                 case .failure(let err):
                     if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                        allSucceeded = false
+                        return false
                     } else if case .noInternet = err {
                         return false
                     } else {
@@ -496,22 +503,24 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     removePendingOp(opId: op.opId)
                     continue
                 }
-                let req = TelefamSetNicknameRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    targetUserId: payload.targetUserId,
-                    nickname: payload.nickname
-                )
-                let res = await authApi.setContactNickname(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.setContactNickname(
+                        TelefamSetNicknameRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            targetUserId: payload.targetUserId,
+                            nickname: payload.nickname
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success(let updated):
                     removePendingOp(opId: op.opId)
                     upsertCachedContact(viewerUserId: activeSession.userId, contact: updated)
                 case .failure(let err):
                     if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                        allSucceeded = false
+                        return false
                     } else if case .noInternet = err {
                         return false
                     } else {
@@ -533,13 +542,17 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     removePendingOp(opId: op.opId)
                     continue
                 }
-                let req = TelefamBlockUserRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    targetUserId: payload.targetUserId,
-                    block: payload.block
-                )
-                let res = await authApi.setUserBlockState(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.setUserBlockState(
+                        TelefamBlockUserRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            targetUserId: payload.targetUserId,
+                            block: payload.block
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success(let resp):
                     removePendingOp(opId: op.opId)
@@ -551,9 +564,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     saveEncryptedProfile(resp.ownerProfile)
                 case .failure(let err):
                     if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                        allSucceeded = false
+                        return false
                     } else if case .noInternet = err {
                         return false
                     } else {
@@ -575,22 +586,24 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     removePendingOp(opId: op.opId)
                     continue
                 }
-                let req = TelefamReportUserRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    targetUserId: payload.targetUserId,
-                    reasonCode: payload.reasonCode,
-                    details: payload.details
-                )
-                let res = await authApi.submitUserReport(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.submitUserReport(
+                        TelefamReportUserRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            targetUserId: payload.targetUserId,
+                            reasonCode: payload.reasonCode,
+                            details: payload.details
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success:
                     removePendingOp(opId: op.opId)
                 case .failure(let err):
                     if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                        allSucceeded = false
+                        return false
                     } else if case .noInternet = err {
                         return false
                     } else {
@@ -613,20 +626,24 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     continue
                 }
                 let sanitized = TelefamClientProfileSanitizer.sanitizePrivacySettings(priv)
-                let req = TelefamUpdatePrivacyRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    whoCanScreenshot: sanitized.whoCanScreenshot,
-                    onlineIndicators: sanitized.onlineIndicators,
-                    typingIndicators: sanitized.typingIndicators,
-                    readReceipt: sanitized.readReceipt,
-                    forwardMessage: sanitized.forwardMessage,
-                    copyMessage: sanitized.copyMessage,
-                    saveMedia: sanitized.saveMedia,
-                    messageRequest: sanitized.messageRequest,
-                    allowCalls: sanitized.allowCalls
-                )
-                let res = await authApi.updatePrivacySettings(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.updatePrivacySettings(
+                        TelefamUpdatePrivacyRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            whoCanScreenshot: sanitized.whoCanScreenshot,
+                            onlineIndicators: sanitized.onlineIndicators,
+                            typingIndicators: sanitized.typingIndicators,
+                            readReceipt: sanitized.readReceipt,
+                            forwardMessage: sanitized.forwardMessage,
+                            copyMessage: sanitized.copyMessage,
+                            saveMedia: sanitized.saveMedia,
+                            messageRequest: sanitized.messageRequest,
+                            allowCalls: sanitized.allowCalls
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success(let remote):
                     removePendingOp(opId: op.opId)
@@ -635,9 +652,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     saveCachedSettingsBundle(userId: activeSession.userId, bundle: bundle)
                 case .failure(let err):
                     if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                        allSucceeded = false
+                        return false
                     } else if case .noInternet = err {
                         return false
                     } else {
@@ -661,13 +676,17 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                 }
                 let cleanTheme = TelefamClientProfileSanitizer.sanitizeThemeId(app.themeId)
                 let cleanBubble = TelefamClientProfileSanitizer.sanitizeBubbleColorId(app.bubbleColorId)
-                let req = TelefamUpdateAppearanceRequestDto(
-                    sessionToken: activeSession.sessionToken,
-                    deviceFingerprintHash: fpHash,
-                    themeId: cleanTheme,
-                    bubbleColorId: cleanBubble
-                )
-                let res = await authApi.updateAppearanceSettings(req)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.updateAppearanceSettings(
+                        TelefamUpdateAppearanceRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            themeId: cleanTheme,
+                            bubbleColorId: cleanBubble
+                        )
+                    )
+                }
+                activeSession = nextSess
                 switch res {
                 case .success(let remote):
                     removePendingOp(opId: op.opId)
@@ -676,9 +695,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     saveCachedSettingsBundle(userId: activeSession.userId, bundle: bundle)
                 case .failure(let err):
                     if case .unauthorized = err {
-                        guard let refreshed = await forceRefreshSession() else { return false }
-                        activeSession = refreshed
-                        allSucceeded = false
+                        return false
                     } else if case .noInternet = err {
                         return false
                     } else {
@@ -705,15 +722,17 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         }
         guard !mediaKey.hasPrefix("local_"),
               TelefamNetworkMonitor.shared.isConnected,
-              let activeSession = await ensureValidAccessToken() else {
+              let initialSession = await ensureValidAccessToken() else {
             return nil
         }
         let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-        let res = await authApi.downloadSanitizedMedia(
-            sessionToken: activeSession.sessionToken,
-            deviceFpHash: fpHash,
-            mediaId: mediaKey
-        )
+        let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+            await authApi.downloadSanitizedMedia(
+                sessionToken: sess.sessionToken,
+                deviceFpHash: fpHash,
+                mediaId: mediaKey
+            )
+        }
         if case .success(let dl) = res,
            let decoded = Data(base64Encoded: dl.bytesB64) {
             writeEncryptedMedia(key: mediaKey, bytes: decoded)
@@ -753,18 +772,21 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
     ) async -> Result<TelefamContactsDirectoryResponseDto, TelefamApiFailure> {
         let cleanTab = tab.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if TelefamNetworkMonitor.shared.isConnected,
-           let activeSession = await ensureValidAccessToken() {
+           let initialSession = await ensureValidAccessToken() {
             let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-            let req = TelefamContactsDirectoryRequestDto(
-                sessionToken: activeSession.sessionToken,
-                deviceFingerprintHash: fpHash,
-                tab: cleanTab,
-                targetUserId: targetUserId,
-                query: query,
-                cursor: cursor,
-                limit: limit
-            )
-            let res = await authApi.listContactsDirectory(req)
+            let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+                await authApi.listContactsDirectory(
+                    TelefamContactsDirectoryRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash,
+                        tab: cleanTab,
+                        targetUserId: targetUserId,
+                        query: query,
+                        cursor: cursor,
+                        limit: limit
+                    )
+                )
+            }
             if case .success(let resp) = res {
                 if cursor == nil && targetUserId == nil && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && cleanTab == "ALL" {
                     saveCachedContacts(viewerUserId: viewerUserId, contacts: resp.items)
@@ -806,14 +828,17 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         targetUserId: String
     ) async -> Result<TelefamContactSummaryDto, TelefamApiFailure> {
         if TelefamNetworkMonitor.shared.isConnected,
-           let activeSession = await ensureValidAccessToken() {
+           let initialSession = await ensureValidAccessToken() {
             let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-            let req = TelefamViewUserProfileRequestDto(
-                sessionToken: activeSession.sessionToken,
-                deviceFingerprintHash: fpHash,
-                targetUserId: targetUserId
-            )
-            let res = await authApi.fetchContactProfile(req)
+            let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+                await authApi.fetchContactProfile(
+                    TelefamViewUserProfileRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash,
+                        targetUserId: targetUserId
+                    )
+                )
+            }
             if case .success(let summary) = res {
                 upsertCachedContact(viewerUserId: viewerUserId, contact: summary)
                 return .success(summary)
@@ -835,15 +860,18 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         follow: Bool
     ) async -> Result<TelefamFollowActionResponseDto, TelefamApiFailure> {
         if TelefamNetworkMonitor.shared.isConnected,
-           let activeSession = await ensureValidAccessToken() {
+           let initialSession = await ensureValidAccessToken() {
             let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-            let req = TelefamFollowActionRequestDto(
-                sessionToken: activeSession.sessionToken,
-                deviceFingerprintHash: fpHash,
-                targetUserId: targetUserId,
-                follow: follow
-            )
-            let res = await authApi.mutateFollow(req)
+            let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+                await authApi.mutateFollow(
+                    TelefamFollowActionRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash,
+                        targetUserId: targetUserId,
+                        follow: follow
+                    )
+                )
+            }
             switch res {
             case .success(let resp):
                 upsertCachedContact(viewerUserId: viewerUserId, contact: resp.targetProfile)
@@ -1120,33 +1148,49 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
     public func refreshSettings(userId: String) async -> TelefamCachedSettingsBundleDto {
         var current = readCachedSettingsBundle(userId: userId)
         guard TelefamNetworkMonitor.shared.isConnected,
-              let activeSession = await ensureValidAccessToken() else {
+              let initialSession = await ensureValidAccessToken() else {
             return current
         }
         let pending = loadPendingOps().filter { $0.userId == userId }
         let hasPendingPrivacy = pending.contains { $0.kind == .updatePrivacy }
         let hasPendingAppearance = pending.contains { $0.kind == .updateAppearance }
         let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-        let req = TelefamGetSettingsRequestDto(
-            sessionToken: activeSession.sessionToken,
-            deviceFingerprintHash: fpHash
-        )
+        var activeSession = initialSession
 
         var changed = false
-        if !hasPendingPrivacy,
-           case .success(let remotePriv) = await authApi.fetchPrivacySettings(req) {
-            current.privacy = TelefamClientProfileSanitizer.sanitizePrivacySettings(remotePriv)
-            changed = true
+        if !hasPendingPrivacy {
+            let (nextSess, privRes) = await withAuthRetry(initialSession: activeSession) { sess in
+                await authApi.fetchPrivacySettings(
+                    TelefamGetSettingsRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash
+                    )
+                )
+            }
+            activeSession = nextSess
+            if case .success(let remotePriv) = privRes {
+                current.privacy = TelefamClientProfileSanitizer.sanitizePrivacySettings(remotePriv)
+                changed = true
+            }
         }
-        if !hasPendingAppearance,
-           case .success(let remoteApp) = await authApi.fetchAppearanceSettings(req) {
-            current.appearance = TelefamAppearanceSettingsDto(
-                themeId: TelefamClientProfileSanitizer.sanitizeThemeId(remoteApp.themeId),
-                bubbleColorId: TelefamClientProfileSanitizer.sanitizeBubbleColorId(remoteApp.bubbleColorId),
-                appearanceVersion: remoteApp.appearanceVersion,
-                updatedAtEpochMs: remoteApp.updatedAtEpochMs
-            )
-            changed = true
+        if !hasPendingAppearance {
+            let (_, appRes) = await withAuthRetry(initialSession: activeSession) { sess in
+                await authApi.fetchAppearanceSettings(
+                    TelefamGetSettingsRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash
+                    )
+                )
+            }
+            if case .success(let remoteApp) = appRes {
+                current.appearance = TelefamAppearanceSettingsDto(
+                    themeId: TelefamClientProfileSanitizer.sanitizeThemeId(remoteApp.themeId),
+                    bubbleColorId: TelefamClientProfileSanitizer.sanitizeBubbleColorId(remoteApp.bubbleColorId),
+                    appearanceVersion: remoteApp.appearanceVersion,
+                    updatedAtEpochMs: remoteApp.updatedAtEpochMs
+                )
+                changed = true
+            }
         }
         if changed {
             saveCachedSettingsBundle(userId: userId, bundle: current)
@@ -1264,23 +1308,38 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         }
     }
 
-    private func ensureValidAccessToken() async -> TelefamAuthSessionResponseDto? {
-        guard let cached = await sessionStorage.loadSession() else { return nil }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if nowMs + 120_000 < cached.expiresAtEpochMs {
-            return cached
+    private func withAuthRetry<T>(
+        initialSession: TelefamAuthSessionResponseDto,
+        execute: (TelefamAuthSessionResponseDto) async -> Result<T, TelefamApiFailure>
+    ) async -> (session: TelefamAuthSessionResponseDto, result: Result<T, TelefamApiFailure>) {
+        let first = await execute(initialSession)
+        if case .failure(.unauthorized) = first,
+           let refreshed = await forceRefreshSession(failedAccessToken: initialSession.sessionToken) {
+            let second = await execute(refreshed)
+            return (refreshed, second)
         }
-        return await forceRefreshSession()
+        return (initialSession, first)
     }
 
-    private func forceRefreshSession() async -> TelefamAuthSessionResponseDto? {
-        guard let cached = await sessionStorage.loadSession() else { return nil }
-        guard !cached.refreshToken.isEmpty else { return cached }
-        let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
-        let res = await authApi.refreshSession(refreshToken: cached.refreshToken, deviceFpHash: fpHash)
-        if case .success(let rotated) = res {
-            await sessionStorage.saveSession(rotated)
-            return rotated
+    private func ensureValidAccessToken() async -> TelefamAuthSessionResponseDto? {
+        let outcome = await TelefamSessionRefreshCoordinator.shared.ensureValidAccessToken(
+            sessionStorage: sessionStorage,
+            authApi: authApi
+        )
+        if case .valid(let active) = outcome {
+            return active
+        }
+        return nil
+    }
+
+    private func forceRefreshSession(failedAccessToken: String? = nil) async -> TelefamAuthSessionResponseDto? {
+        let outcome = await TelefamSessionRefreshCoordinator.shared.forceRefreshSession(
+            sessionStorage: sessionStorage,
+            authApi: authApi,
+            failedAccessToken: failedAccessToken
+        )
+        if case .valid(let active) = outcome {
+            return active
         }
         return nil
     }

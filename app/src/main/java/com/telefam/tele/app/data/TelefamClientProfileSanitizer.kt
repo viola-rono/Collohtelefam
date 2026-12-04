@@ -167,4 +167,30 @@ object TelefamClientProfileSanitizer {
         val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
         return if (TelefamThemesCatalog.findBubble(clean) != null) clean else "crimson_classic"
     }
+
+    fun sanitizeChatMessageText(raw: String): String {
+        val noCr = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val strippedTags = htmlTagRegex.replace(noCr, "")
+        val sb = StringBuilder()
+        var i = 0
+        var count = 0
+        while (i < strippedTags.length && count < 2000) {
+            val cp = strippedTags.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            if (!isUnsafeControlOrBidi(cp)) {
+                sb.appendCodePoint(cp)
+                count += 1
+            }
+            i += charCount
+        }
+        return multiNewlineRegex.replace(sb.toString().trim(), "\n\n")
+    }
+
+    fun sanitizeDisappearingTtl(seconds: Long?): Long? {
+        if (seconds == null) return null
+        return when (seconds) {
+            0L, 30L, 86_400L, 604_800L, 2_592_000L -> seconds
+            else -> null
+        }
+    }
 }

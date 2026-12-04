@@ -146,6 +146,7 @@ class TelefamMainActivity : ComponentActivity() {
                             onStickerSearchQueryChange = viewModel::updateStickerSearchQuery,
                             onLoadMoreStickers = viewModel::loadMoreStickers,
                             onRequestStickerPreviewBytes = viewModel::ensureStickerPreviewBytes,
+                            onRetryChatMessage = viewModel::retryChatMessage,
                             onSelectTab = viewModel::selectHomeTab,
                             onToggleTheme = viewModel::toggleThemeMode,
                             onSignOut = viewModel::signOut

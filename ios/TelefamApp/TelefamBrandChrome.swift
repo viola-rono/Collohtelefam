@@ -275,9 +275,8 @@ struct TelefamAppleButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: "apple.logo")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
+                TelefamAppleMarkView(color: palette.textPrimary)
+                    .frame(width: 20, height: 20)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: 15, weight: .semibold, design: .rounded))

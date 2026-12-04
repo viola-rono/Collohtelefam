@@ -50,6 +50,16 @@ class TelefamWebSocketClient(
         openSocket()
     }
 
+    fun updateCredentials(sessionToken: String, deviceFpHash: String) {
+        val changed = activeSessionToken != sessionToken || activeFpHash != deviceFpHash
+        activeSessionToken = sessionToken
+        activeFpHash = deviceFpHash
+        if (!stopped && changed) {
+            reconnectJob?.cancel()
+            openSocket()
+        }
+    }
+
     fun disconnect() {
         stopped = true
         reconnectJob?.cancel()

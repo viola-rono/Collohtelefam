@@ -49,7 +49,38 @@ struct TelefamHomeView: View {
                         }
                     )
 
-                    if viewModel.activeHomeOverlay == .privacySettings {
+                    if viewModel.activeHomeOverlay == .individualChat, let peer = viewModel.activeChatPeer {
+                        let activeConv = viewModel.conversations.first { $0.peerProfile.userId == peer.userId }
+                        TelefamIndividualChatView(
+                            viewModel: viewModel,
+                            peer: peer,
+                            conversation: activeConv,
+                            isDark: isDark,
+                            palette: palette,
+                            onComingSoon: triggerComingSoon
+                        )
+                    } else if viewModel.activeHomeOverlay == .chatMediaHistory, let peer = viewModel.activeChatPeer {
+                        TelefamMediaHistoryView(
+                            peer: peer,
+                            items: viewModel.activeChatMediaHistory,
+                            cachedStickerBytes: viewModel.stickerCachedBytesById,
+                            bubbleStyle: TelefamThemesCatalog.resolveBubble(viewModel.appearanceSettings.bubbleColorId),
+                            isDark: isDark,
+                            palette: palette,
+                            onBack: { viewModel.activeHomeOverlay = .individualChat }
+                        )
+                    } else if viewModel.activeHomeOverlay == .chatVerifyEncryption, let peer = viewModel.activeChatPeer {
+                        TelefamVerifyEncryptionView(
+                            peer: peer,
+                            peerAvatarData: peer.avatarMediaId.flatMap { viewModel.contactMediaDataById[$0] },
+                            safetyNumber: viewModel.activeSafetyNumber,
+                            bubbleStyle: TelefamThemesCatalog.resolveBubble(viewModel.appearanceSettings.bubbleColorId),
+                            isDark: isDark,
+                            palette: palette,
+                            onToggleVerified: { viewModel.togglePeerSafetyVerified() },
+                            onBack: { viewModel.activeHomeOverlay = .individualChat }
+                        )
+                    } else if viewModel.activeHomeOverlay == .privacySettings {
                         TelefamPrivacySettingsView(
                             settings: viewModel.privacySettings,
                             isDark: isDark,
@@ -103,9 +134,14 @@ struct TelefamHomeView: View {
                             TelefamHomeSheetBody(
                                 activeTab: viewModel.activeHomeTab,
                                 appearanceThemeId: viewModel.appearanceSettings.themeId,
+                                ownerUserId: viewModel.profile?.userId ?? viewModel.session?.userId ?? "",
+                                conversations: viewModel.conversations,
+                                contactMediaDataById: viewModel.contactMediaDataById,
+                                showOnlineIndicators: viewModel.privacySettings.onlineIndicators != "NOBODY",
                                 isDark: isDark,
                                 palette: palette,
-                                onStartChatTap: triggerComingSoon
+                                onOpenConversation: { conv in viewModel.openChatWithUser(conv.peerProfile) },
+                                onStartChatTap: { viewModel.selectHomeTab(.contacts) }
                             )
                         }
                         .background(palette.homeHeaderCrimson)
@@ -113,7 +149,38 @@ struct TelefamHomeView: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    if viewModel.activeHomeOverlay == .privacySettings {
+                    if viewModel.activeHomeOverlay == .individualChat, let peer = viewModel.activeChatPeer {
+                        let activeConv = viewModel.conversations.first { $0.peerProfile.userId == peer.userId }
+                        TelefamIndividualChatView(
+                            viewModel: viewModel,
+                            peer: peer,
+                            conversation: activeConv,
+                            isDark: isDark,
+                            palette: palette,
+                            onComingSoon: triggerComingSoon
+                        )
+                    } else if viewModel.activeHomeOverlay == .chatMediaHistory, let peer = viewModel.activeChatPeer {
+                        TelefamMediaHistoryView(
+                            peer: peer,
+                            items: viewModel.activeChatMediaHistory,
+                            cachedStickerBytes: viewModel.stickerCachedBytesById,
+                            bubbleStyle: TelefamThemesCatalog.resolveBubble(viewModel.appearanceSettings.bubbleColorId),
+                            isDark: isDark,
+                            palette: palette,
+                            onBack: { viewModel.activeHomeOverlay = .individualChat }
+                        )
+                    } else if viewModel.activeHomeOverlay == .chatVerifyEncryption, let peer = viewModel.activeChatPeer {
+                        TelefamVerifyEncryptionView(
+                            peer: peer,
+                            peerAvatarData: peer.avatarMediaId.flatMap { viewModel.contactMediaDataById[$0] },
+                            safetyNumber: viewModel.activeSafetyNumber,
+                            bubbleStyle: TelefamThemesCatalog.resolveBubble(viewModel.appearanceSettings.bubbleColorId),
+                            isDark: isDark,
+                            palette: palette,
+                            onToggleVerified: { viewModel.togglePeerSafetyVerified() },
+                            onBack: { viewModel.activeHomeOverlay = .individualChat }
+                        )
+                    } else if viewModel.activeHomeOverlay == .privacySettings {
                         TelefamPrivacySettingsView(
                             settings: viewModel.privacySettings,
                             isDark: isDark,
@@ -166,9 +233,14 @@ struct TelefamHomeView: View {
                         TelefamHomeSheetBody(
                             activeTab: viewModel.activeHomeTab,
                             appearanceThemeId: viewModel.appearanceSettings.themeId,
+                            ownerUserId: viewModel.profile?.userId ?? viewModel.session?.userId ?? "",
+                            conversations: viewModel.conversations,
+                            contactMediaDataById: viewModel.contactMediaDataById,
+                            showOnlineIndicators: viewModel.privacySettings.onlineIndicators != "NOBODY",
                             isDark: isDark,
                             palette: palette,
-                            onStartChatTap: triggerComingSoon
+                            onOpenConversation: { conv in viewModel.openChatWithUser(conv.peerProfile) },
+                            onStartChatTap: { viewModel.selectHomeTab(.contacts) }
                         )
                     }
 
@@ -348,12 +420,18 @@ private struct TelefamHomeTopBar: View {
 private struct TelefamHomeSheetBody: View {
     let activeTab: TelefamHomeTab
     let appearanceThemeId: String
+    let ownerUserId: String
+    let conversations: [TelefamConversationUiItem]
+    let contactMediaDataById: [String: Data]
+    let showOnlineIndicators: Bool
     let isDark: Bool
     let palette: TelefamPalette
+    let onOpenConversation: (TelefamConversationUiItem) -> Void
     let onStartChatTap: () -> Void
 
     var body: some View {
-        let customWallpaper = appearanceThemeId != "classic_crimson"
+        let showConversationsList = (activeTab == .chats && !conversations.isEmpty)
+        let customWallpaper = !showConversationsList && appearanceThemeId != "classic_crimson"
         let resolvedTheme = TelefamThemesCatalog.resolveTheme(appearanceThemeId)
 
         ZStack {
@@ -365,95 +443,248 @@ private struct TelefamHomeSheetBody: View {
                     .clipShape(TopRoundedShape(radius: 24))
             }
 
-            VStack(spacing: 0) {
-                switch activeTab {
-                case .chats:
-                    ZStack {
-                        Circle()
-                            .fill(palette.homeIconBadgeBg)
-                            .frame(width: 68, height: 68)
-                        TelefamLucideIconView(kind: .messagesSquare, color: palette.brandCrimson)
-                            .frame(width: 28, height: 28)
-                    }
-                    .accessibilityLabel(TelefamL10n.string("telefam_cd_chats_empty"))
-
-                    Spacer().frame(height: 18)
-
-                    Text(TelefamL10n.string("telefam_home_empty_title"))
-                        .font(.system(size: 19, weight: .semibold, design: .rounded))
-                        .foregroundStyle(palette.textPrimary)
-                        .multilineTextAlignment(.center)
-
-                    Spacer().frame(height: 8)
-
-                    Text(TelefamL10n.string("telefam_home_empty_subtitle"))
-                        .font(.system(size: 13.5, weight: .regular, design: .rounded))
-                        .foregroundStyle(palette.homeMutedText)
-                        .multilineTextAlignment(.center)
-
-                    Spacer().frame(height: 22)
-
-                    Button(action: onStartChatTap) {
-                        HStack(spacing: 10) {
-                            TelefamLucideIconView(kind: .messageSquarePlus, color: .white)
-                                .frame(width: 19, height: 19)
-                            Text(TelefamL10n.string("telefam_home_start_chat"))
-                                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
+            if showConversationsList {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(conversations) { conv in
+                            TelefamHomeConversationRowView(
+                                conversation: conv,
+                                avatarData: conv.peerProfile.avatarMediaId.flatMap { contactMediaDataById[$0] },
+                                isLastFromOwner: !ownerUserId.isEmpty && conv.lastMessageSenderId == ownerUserId,
+                                showOnlineIndicators: showOnlineIndicators,
+                                palette: palette,
+                                onTap: { onOpenConversation(conv) }
+                            )
+                            Rectangle()
+                                .fill(palette.dividerColor.opacity(0.35))
+                                .frame(height: 0.6)
+                                .padding(.leading, 82)
                         }
-                        .padding(.horizontal, 24)
-                        .frame(height: 48)
-                        .background(
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [palette.buttonGradientTop, palette.buttonGradientBottom],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                                .shadow(color: palette.brandCrimson.opacity(0.45), radius: 10, x: 0, y: 4)
-                        )
                     }
-                    .buttonStyle(.plain)
-
-                case .contacts:
-                    ComingSoonTabBlock(
-                        icon: .users,
-                        title: TelefamL10n.string("telefam_nav_contacts"),
-                        palette: palette
-                    )
-
-                case .post:
-                    ComingSoonTabBlock(
-                        icon: .plus,
-                        title: TelefamL10n.string("telefam_nav_post"),
-                        palette: palette
-                    )
-
-                case .feeds:
-                    ComingSoonTabBlock(
-                        icon: .feedsStack,
-                        title: TelefamL10n.string("telefam_nav_feeds"),
-                        palette: palette
-                    )
-
-                case .profile:
-                    EmptyView()
+                    .padding(.vertical, 8)
                 }
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, customWallpaper ? 28 : 0)
-            .frame(maxWidth: 420)
-            .background {
-                if customWallpaper {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(palette.homeBodySurface.opacity(isDark ? 0.78 : 0.86))
+                .clipShape(TopRoundedShape(radius: 24))
+            } else {
+                VStack(spacing: 0) {
+                    switch activeTab {
+                    case .chats:
+                        ZStack {
+                            Circle()
+                                .fill(palette.homeIconBadgeBg)
+                                .frame(width: 68, height: 68)
+                            TelefamLucideIconView(kind: .messagesSquare, color: palette.brandCrimson)
+                                .frame(width: 28, height: 28)
+                        }
+                        .accessibilityLabel(TelefamL10n.string("telefam_cd_chats_empty"))
+
+                        Spacer().frame(height: 18)
+
+                        Text(TelefamL10n.string("telefam_home_empty_title"))
+                            .font(.system(size: 19, weight: .semibold, design: .rounded))
+                            .foregroundStyle(palette.textPrimary)
+                            .multilineTextAlignment(.center)
+
+                        Spacer().frame(height: 8)
+
+                        Text(TelefamL10n.string("telefam_home_empty_subtitle"))
+                            .font(.system(size: 13.5, weight: .regular, design: .rounded))
+                            .foregroundStyle(palette.homeMutedText)
+                            .multilineTextAlignment(.center)
+
+                        Spacer().frame(height: 22)
+
+                        Button(action: onStartChatTap) {
+                            HStack(spacing: 10) {
+                                TelefamLucideIconView(kind: .messageSquarePlus, color: .white)
+                                    .frame(width: 19, height: 19)
+                                Text(TelefamL10n.string("telefam_home_start_chat"))
+                                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 24)
+                            .frame(height: 48)
+                            .background(
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [palette.buttonGradientTop, palette.buttonGradientBottom],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .shadow(color: palette.brandCrimson.opacity(0.45), radius: 10, x: 0, y: 4)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                    case .contacts:
+                        ComingSoonTabBlock(
+                            icon: .users,
+                            title: TelefamL10n.string("telefam_nav_contacts"),
+                            palette: palette
+                        )
+
+                    case .post:
+                        ComingSoonTabBlock(
+                            icon: .plus,
+                            title: TelefamL10n.string("telefam_nav_post"),
+                            palette: palette
+                        )
+
+                    case .feeds:
+                        ComingSoonTabBlock(
+                            icon: .feedsStack,
+                            title: TelefamL10n.string("telefam_nav_feeds"),
+                            palette: palette
+                        )
+
+                    case .profile:
+                        EmptyView()
+                    }
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, customWallpaper ? 28 : 0)
+                .frame(maxWidth: 420)
+                .background {
+                    if customWallpaper {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(palette.homeBodySurface.opacity(isDark ? 0.78 : 0.86))
+                    }
+                }
+                .padding(.horizontal, customWallpaper ? 20 : 0)
             }
-            .padding(.horizontal, customWallpaper ? 20 : 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct TelefamHomeConversationRowView: View {
+    let conversation: TelefamConversationUiItem
+    let avatarData: Data?
+    let isLastFromOwner: Bool
+    let showOnlineIndicators: Bool
+    let palette: TelefamPalette
+    let onTap: () -> Void
+
+    var body: some View {
+        let peer = conversation.peerProfile
+        let displayName = (peer.relation.nickname?.isEmpty == false)
+            ? (peer.relation.nickname ?? peer.displayName)
+            : peer.displayName
+        let previewText: String = {
+            if !conversation.lastMessagePreview.isEmpty {
+                return conversation.lastMessagePreview
+            }
+            if conversation.peerJoinedNotice {
+                return String(format: TelefamL10n.string("telefam_chat_joined_notice"), displayName)
+            }
+            return ""
+        }()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let isMuted = conversation.mutedUntilEpochMs > nowMs
+        let timestampMs = conversation.lastMessageTimestampMs > 0
+            ? conversation.lastMessageTimestampMs
+            : conversation.updatedAtEpochMs
+
+        Button(action: onTap) {
+            HStack(spacing: 14) {
+                ZStack(alignment: .bottomTrailing) {
+                    TelefamContactAvatarView(
+                        avatarData: avatarData,
+                        displayName: peer.displayName,
+                        palette: palette,
+                        size: 54
+                    )
+                    if conversation.peerOnline && showOnlineIndicators {
+                        Circle()
+                            .fill(Color(hex: 0x10C800))
+                            .frame(width: 14, height: 14)
+                            .overlay(
+                                Circle()
+                                    .stroke(palette.homeBodySurface, lineWidth: 2)
+                            )
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(displayName)
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if isLastFromOwner && !conversation.lastMessagePreview.isEmpty {
+                            deliveryGlyph(state: conversation.lastMessageDeliveryState)
+                        }
+                        if timestampMs > 0 {
+                            Text(Self.formatConversationTime(timestampMs))
+                                .font(.system(size: 12, design: .rounded))
+                                .foregroundStyle(conversation.unreadCount > 0 ? palette.brandCrimson : palette.homeMutedText)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        if isMuted {
+                            TelefamLucideIconView(kind: .bellOff, color: palette.homeMutedText)
+                                .frame(width: 13, height: 13)
+                        }
+                        Text(previewText)
+                            .font(.system(size: 13.5, design: .rounded))
+                            .foregroundStyle(conversation.unreadCount > 0 ? palette.textPrimary : palette.homeMutedText)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if conversation.unreadCount > 0 {
+                            Text(conversation.unreadCount > 99 ? "99+" : "\(conversation.unreadCount)")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: 22, minHeight: 22)
+                                .background(
+                                    Capsule()
+                                        .fill(palette.brandCrimson)
+                                )
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 72)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func deliveryGlyph(state: String) -> some View {
+        switch state {
+        case TelefamChatDeliveryState.failed.rawValue:
+            TelefamLucideIconView(kind: .alertCircle, color: palette.brandCrimson)
+                .frame(width: 13, height: 13)
+        case TelefamChatDeliveryState.pending.rawValue:
+            TelefamLucideIconView(kind: .clock, color: palette.homeMutedText)
+                .frame(width: 12, height: 12)
+        case TelefamChatDeliveryState.sent.rawValue:
+            TelefamLucideIconView(kind: .check, color: palette.homeMutedText)
+                .frame(width: 13, height: 13)
+        case TelefamChatDeliveryState.read.rawValue:
+            TelefamLucideIconView(kind: .checkCheck, color: Color(hex: 0x38BDF8))
+                .frame(width: 14, height: 14)
+        default:
+            TelefamLucideIconView(kind: .checkCheck, color: palette.homeMutedText)
+                .frame(width: 14, height: 14)
+        }
+    }
+
+    private static func formatConversationTime(_ epochMs: Int64) -> String {
+        let date = Date(timeIntervalSince1970: Double(epochMs) / 1000.0)
+        let formatter = DateFormatter()
+        if Calendar.current.isDateInToday(date) {
+            formatter.dateFormat = "HH:mm"
+        } else {
+            formatter.dateFormat = "MMM d"
+        }
+        return formatter.string(from: date)
     }
 }
 

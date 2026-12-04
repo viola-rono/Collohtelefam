@@ -180,7 +180,22 @@ class TelefamBackendTest {
         assertTrue(rotatedSession.refreshToken != session.refreshToken)
         assertTrue(auditSink.snapshot().any { it.action == "TOKEN_REFRESH_SUCCESS" })
 
-        // Replay of old refresh token triggers family revocation & 401
+        // Same-device retry within 15s grace window idempotently returns the rotated session without revoking family
+        nowMs += 5_000L
+        val graceRetryEnv = encryptClientEnvelope("/api/v1/auth/token/refresh", fp, nowMs, refreshPayload)
+        val graceRetryResp = client.post("/api/v1/auth/token/refresh") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(graceRetryEnv))
+        }
+        assertEquals(HttpStatusCode.OK, graceRetryResp.status)
+        val graceSession = json.decodeFromString<TelefamAuthSessionResponse>(
+            decryptClientEnvelope("/api/v1/auth/token/refresh|response|$fp", json.decodeFromString(graceRetryResp.bodyAsText()))
+        )
+        assertEquals(rotatedSession.sessionToken, graceSession.sessionToken)
+        assertEquals(rotatedSession.refreshToken, graceSession.refreshToken)
+
+        // Replay of old refresh token outside the 15s grace window triggers family revocation & 401
+        nowMs += 16_000L
         val replayEnv = encryptClientEnvelope("/api/v1/auth/token/refresh", fp, nowMs, refreshPayload)
         val replayResp = client.post("/api/v1/auth/token/refresh") {
             contentType(ContentType.Application.Json)
@@ -1057,6 +1072,29 @@ class TelefamBackendTest {
             )
         )
         assertTrue(stickersResp.items.any { it.stickerId.contains("fox") && it.transparentBg && it.animated })
+    }
+
+    @Test
+    fun `sliding window velocity assessment permits normal sustained activity and resets every minute`() {
+        nowMs = 1_700_000_000_000L
+        val auditSink = InMemoryTelefamAuditSink()
+        val store = TelefamAuthStoreAndRateLimiter(security, auditSink) { nowMs }
+        val fp = TelefamBackendSecurityEngine.sha256Hex("legit-active-device")
+
+        // 100 requests in minute 0 stays riskScore = 0 (well below 180/min threshold)
+        repeat(100) {
+            val assessment = store.assessFingerprints("198.51.100.10", fp)
+            assertEquals(0, assessment.riskScore)
+            assertEquals(false, assessment.isBlocked)
+        }
+
+        // Advance 61 seconds into next minute bucket; cumulative lifetime total > 180 does NOT trigger false blocks
+        nowMs += 61_000L
+        repeat(100) {
+            val assessment = store.assessFingerprints("198.51.100.10", fp)
+            assertEquals(0, assessment.riskScore)
+            assertEquals(false, assessment.isBlocked)
+        }
     }
 
     private fun encryptClientEnvelope(

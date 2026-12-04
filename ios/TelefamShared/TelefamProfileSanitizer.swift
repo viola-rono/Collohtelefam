@@ -208,6 +208,42 @@ public enum TelefamClientProfileSanitizer {
         let candidate = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "crimson_classic"
         return TelefamThemesCatalog.allowedBubbleColorIds.contains(candidate) ? candidate : "crimson_classic"
     }
+
+    public static func sanitizeChatMessageText(_ raw: String) -> String {
+        let normalizedNewlines = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let stripped = stripHtmlTags(normalizedNewlines)
+        var scalars = String.UnicodeScalarView()
+        var count = 0
+        for scalar in stripped.unicodeScalars {
+            if count >= 2000 { break }
+            if !isUnsafeControlOrBidi(scalar) {
+                scalars.append(scalar)
+                count += 1
+            }
+        }
+        return String(scalars)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\n{4,}", with: "\n\n\n", options: .regularExpression)
+    }
+
+    public static func sanitizeDisappearingTtl(_ rawSeconds: Int64) -> Int64 {
+        let allowed: Set<Int64> = [0, 30, 86_400, 604_800, 2_592_000]
+        return allowed.contains(rawSeconds) ? rawSeconds : 0
+    }
+
+    public static func extractFirstHttpUrl(_ raw: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: "https?://[^\\s<>\"']+", options: [.caseInsensitive]) else {
+            return nil
+        }
+        let nsRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        guard let match = regex.firstMatch(in: raw, options: [], range: nsRange),
+              let range = Range(match.range, in: raw) else {
+            return nil
+        }
+        return String(raw[range])
+    }
 }
 
 

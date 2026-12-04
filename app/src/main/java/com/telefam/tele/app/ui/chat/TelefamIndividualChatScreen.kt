@@ -143,6 +143,7 @@ fun TelefamIndividualChatScreen(
     onStickerSearchQueryChange: (String) -> Unit,
     onLoadMoreStickers: () -> Unit,
     onRequestStickerPreviewBytes: (TelefamStickerItemDto) -> Unit,
+    onRetryMessage: (TelefamChatMessageItem) -> Unit = {},
     onComingSoon: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -364,7 +365,8 @@ fun TelefamIndividualChatScreen(
                                         )
                                     }
                                 },
-                                onSwipeToReply = { replyTarget = msg }
+                                onSwipeToReply = { replyTarget = msg },
+                                onRetry = { onRetryMessage(msg) }
                             )
                         }
                     }
@@ -922,11 +924,14 @@ private fun ChatMessageBubbleRow(
     isDark: Boolean,
     cachedStickerBytes: ByteArray?,
     onRequestStickerBytes: () -> Unit,
-    onSwipeToReply: () -> Unit
+    onSwipeToReply: () -> Unit,
+    onRetry: () -> Unit = {}
 ) {
+    val colors = LocalTelefamColors.current
     val haptic = LocalHapticFeedback.current
     var dragOffsetPx by remember(message.messageId) { mutableFloatStateOf(0f) }
     val isMediaSticker = message.contentKind in setOf("STICKER", "GIF", "CLIP", "EMOJI")
+    val isFailedOutgoing = message.isOutgoing && message.deliveryState == TelefamChatDeliveryState.FAILED.name
 
     LaunchedEffect(message.messageId, message.stickerId) {
         if (isMediaSticker && cachedStickerBytes == null) {
@@ -943,6 +948,17 @@ private fun ChatMessageBubbleRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (isFailedOutgoing) {
+                    Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.telefam_chat_tap_to_retry),
+                        onClick = onRetry
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .pointerInput(message.messageId) {
                 detectHorizontalDragGestures(
                     onDragEnd = {
@@ -976,8 +992,24 @@ private fun ChatMessageBubbleRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(dragOffsetPx.roundToInt(), 0) },
-            horizontalArrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start
+            horizontalArrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.Bottom
         ) {
+            if (isFailedOutgoing) {
+                IconButton(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("chat_retry_${message.messageId}")
+                ) {
+                    Icon(
+                        imageVector = TelefamLucideIcons.AlertCircle,
+                        contentDescription = stringResource(R.string.telefam_chat_tap_to_retry),
+                        tint = colors.brandCrimson,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             if (isMediaSticker) {
                 // Background-less animated sticker/GIF/clip + compact translucent timestamp pill
                 Column(
@@ -1178,7 +1210,16 @@ private fun DeliveryStateIcon(
     deliveryState: String,
     tint: Color
 ) {
+    val colors = LocalTelefamColors.current
     when (deliveryState) {
+        TelefamChatDeliveryState.FAILED.name -> {
+            Icon(
+                imageVector = TelefamLucideIcons.AlertCircle,
+                contentDescription = stringResource(R.string.telefam_chat_tap_to_retry),
+                tint = colors.brandCrimson,
+                modifier = Modifier.size(13.dp)
+            )
+        }
         TelefamChatDeliveryState.PENDING.name -> {
             Icon(
                 imageVector = TelefamLucideIcons.Clock,

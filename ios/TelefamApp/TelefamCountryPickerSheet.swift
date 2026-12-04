@@ -18,8 +18,8 @@ struct TelefamCountryPickerSheet: View {
         NavigationStack {
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(palette.inputGreenBorder)
+                    TelefamLucideIconView(kind: .search, color: palette.inputGreenBorder)
+                        .frame(width: 17, height: 17)
                     TextField(
                         TelefamL10n.string("telefam_search_country_hint"),
                         text: $searchQuery
@@ -32,8 +32,8 @@ struct TelefamCountryPickerSheet: View {
                         Button {
                             searchQuery = ""
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(palette.textHint)
+                            TelefamLucideIconView(kind: .x, color: palette.textHint)
+                                .frame(width: 15, height: 15)
                         }
                         .accessibilityLabel(TelefamL10n.string("telefam_close"))
                     }
@@ -113,9 +113,8 @@ struct TelefamCountryPickerSheet: View {
                                     .font(.system(size: 15, weight: .bold))
                                     .foregroundStyle(isSelected ? palette.headingCrimson : palette.textSecondary)
                                 if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(palette.inputGreenBorder)
+                                    TelefamLucideIconView(kind: .check, color: palette.inputGreenBorder, lineWidth: 2.4)
+                                        .frame(width: 16, height: 16)
                                 }
                             }
                             .frame(minHeight: 48)

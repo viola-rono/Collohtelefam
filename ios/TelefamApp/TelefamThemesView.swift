@@ -301,28 +301,28 @@ struct TelefamDecoratedBubble<Content: View>: View {
         let shape = TelefamChatBubbleShape(isOutgoing: isOutgoing)
         let decoColor = Color(hex: style.decorationHex)
 
-        ZStack {
-            shape
-                .fill(
-                    LinearGradient(
-                        colors: [Color(hex: style.startHex), Color(hex: style.endHex)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+        content()
+            .background(
+                ZStack {
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(hex: style.startHex), Color(hex: style.endHex)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
 
-            Canvas { context, size in
-                drawBubbleDecoration(context: context, size: size, decoration: style.decoration, decoColor: decoColor)
-            }
-            .clipShape(shape)
-
-            content()
-        }
-        .fixedSize()
-        .overlay(
-            shape
-                .stroke(Color(hex: style.borderHex).opacity(0.55), lineWidth: 1)
-        )
+                    Canvas { context, size in
+                        drawBubbleDecoration(context: context, size: size, decoration: style.decoration, decoColor: decoColor)
+                    }
+                    .clipShape(shape)
+                }
+            )
+            .overlay(
+                shape
+                    .stroke(Color(hex: style.borderHex).opacity(0.55), lineWidth: 1)
+            )
     }
 
     private func drawBubbleDecoration(
@@ -455,7 +455,7 @@ struct TelefamDecoratedBubble<Content: View>: View {
     }
 }
 
-private struct TelefamChatBubbleShape: Shape {
+struct TelefamChatBubbleShape: Shape {
     let isOutgoing: Bool
 
     func path(in rect: CGRect) -> Path {

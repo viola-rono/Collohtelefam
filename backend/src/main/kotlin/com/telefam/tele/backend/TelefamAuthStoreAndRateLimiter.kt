@@ -229,6 +229,8 @@ class TelefamAuthStoreAndRateLimiter(
         val expiresAtMs: Long,
         val refreshExpiresAtMs: Long,
         var refreshRotated: Boolean = false,
+        var rotatedAtMs: Long = 0L,
+        var rotatedReplacementSession: TelefamAuthSessionResponse? = null,
         var revoked: Boolean = false
     )
 
@@ -440,8 +442,9 @@ class TelefamAuthStoreAndRateLimiter(
         const val MAX_VERIFY_ATTEMPTS = 5
         const val OTP_TTL_MS = 5 * 60 * 1000L
         const val COOLDOWN_RESET_WINDOW_MS = 24 * 60 * 60 * 1000L
-        const val ACCESS_TOKEN_TTL_MS = 15 * 60 * 1000L
-        const val REFRESH_TOKEN_TTL_MS = 30L * 24 * 60 * 60 * 1000L
+        const val ACCESS_TOKEN_TTL_MS = 60L * 60 * 1000L
+        const val REFRESH_TOKEN_TTL_MS = 90L * 24 * 60 * 60 * 1000L
+        const val REFRESH_ROTATION_GRACE_MS = 15_000L
         const val MAX_FOLLOWS_PER_MINUTE = 20
         const val BOT_RISK_BLOCK_THRESHOLD = 85
 
@@ -454,6 +457,17 @@ class TelefamAuthStoreAndRateLimiter(
         }
     }
 
+    private fun incrementWindowCount(map: ConcurrentHashMap<String, AtomicInteger>, key: String, windowMs: Long): Int {
+        val now = clockMs()
+        val windowBucket = "$key:${now / windowMs}"
+        val counter = map.computeIfAbsent(windowBucket) { AtomicInteger(0) }
+        if (map.size > 4096) {
+            val activeSuffix = ":${now / windowMs}"
+            map.keys.removeIf { !it.endsWith(activeSuffix) }
+        }
+        return counter.incrementAndGet()
+    }
+
     fun assessFingerprints(rawIp: String, deviceFpHash: String): TelefamFingerprintAssessment {
         val cleanIp = rawIp.trim().ifEmpty { "0.0.0.0" }
         val subnet = if (cleanIp.contains('.')) {
@@ -464,13 +478,13 @@ class TelefamAuthStoreAndRateLimiter(
         val ipHash = TelefamBackendSecurityEngine.sha256Hex("ip:$cleanIp")
         val ipSubnetHash = TelefamBackendSecurityEngine.sha256Hex("subnet:$subnet")
 
-        val ipHits = ipVelocity.computeIfAbsent(ipHash) { AtomicInteger(0) }.incrementAndGet()
-        val devHits = deviceVelocity.computeIfAbsent(deviceFpHash) { AtomicInteger(0) }.incrementAndGet()
+        val ipHitsPerMin = incrementWindowCount(ipVelocity, ipHash, 60_000L)
+        val devHitsPerMin = incrementWindowCount(deviceVelocity, deviceFpHash, 60_000L)
 
         var risk = 0
         if (deviceFpHash.length != 64 || !deviceFpHash.all { it in '0'..'9' || it in 'a'..'f' }) risk += 70
-        if (ipHits > 40) risk += 35
-        if (devHits > 30) risk += 35
+        if (ipHitsPerMin > 240) risk += 35
+        if (devHitsPerMin > 180) risk += 35
         val clamped = risk.coerceIn(0, 100)
         return TelefamFingerprintAssessment(
             deviceFpHash = deviceFpHash,
@@ -766,7 +780,15 @@ class TelefamAuthStoreAndRateLimiter(
         val familyLock = subjectLocks.computeIfAbsent("fam:${stored.tokenFamilyId}") { ReentrantLock() }
         return familyLock.withLock {
             if (stored.refreshRotated) {
-                // Reuse of a rotated refresh token -> revoke entire token family immediately
+                val replacement = stored.rotatedReplacementSession
+                if (fp.deviceFpHash == stored.deviceFpHash &&
+                    replacement != null &&
+                    now - stored.rotatedAtMs <= REFRESH_ROTATION_GRACE_MS &&
+                    now <= stored.refreshExpiresAtMs
+                ) {
+                    return@withLock RefreshSessionResult.Success(replacement)
+                }
+                // Reuse outside same-device retry grace window -> revoke entire token family immediately
                 revokeTokenFamily(stored.tokenFamilyId)
                 auditSink.record(
                     TelefamAuditRecord(
@@ -801,6 +823,7 @@ class TelefamAuthStoreAndRateLimiter(
             }
 
             stored.refreshRotated = true
+            stored.rotatedAtMs = now
             stored.revoked = true
 
             val rotated = mintSessionTokens(
@@ -811,6 +834,7 @@ class TelefamAuthStoreAndRateLimiter(
                 fp = fp,
                 now = now
             )
+            stored.rotatedReplacementSession = rotated
             auditSink.record(
                 TelefamAuditRecord(
                     userId = stored.userId,

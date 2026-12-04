@@ -308,7 +308,9 @@ struct TelefamUserProfileView: View {
                 )
                 .frame(maxWidth: .infinity)
 
-                Button(action: onComingSoon) {
+                Button {
+                    viewModel.openChatWithUser(user)
+                } label: {
                     HStack(spacing: 6) {
                         TelefamLucideIconView(kind: .messageCircle, color: palette.textPrimary)
                             .frame(width: 15, height: 15)
@@ -624,7 +626,7 @@ private struct TelefamNicknameSheetView: View {
     }
 }
 
-private struct TelefamReportUserSheetView: View {
+struct TelefamReportUserSheetView: View {
     let palette: TelefamPalette
     let onSubmit: (String, String) -> Void
 
