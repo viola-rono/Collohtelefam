@@ -234,6 +234,13 @@ class TelefamProfileAndSyncTest {
             conversationId: String
         ): TelefamChatConversationEntity? = conversations.value[ownerUserId to conversationId]
 
+        override suspend fun getConversationByPeerOnce(
+            ownerUserId: String,
+            peerUserId: String
+        ): TelefamChatConversationEntity? = conversations.value.values
+            .filter { it.ownerUserId == ownerUserId && it.peerUserId == peerUserId }
+            .maxByOrNull { it.updatedAtMs }
+
         override suspend fun upsertConversation(entity: TelefamChatConversationEntity) {
             conversations.value = conversations.value + ((entity.ownerUserId to entity.conversationId) to entity)
         }
@@ -262,11 +269,30 @@ class TelefamProfileAndSyncTest {
             }.sortedBy { it.createdAtMs }
         }
 
+        override fun observeMessagesForPeer(
+            ownerUserId: String,
+            peerUserId: String,
+            nowMs: Long
+        ): Flow<List<TelefamChatMessageEntity>> = messages.map { map ->
+            map.values.filter {
+                it.ownerUserId == ownerUserId &&
+                    it.peerUserId == peerUserId &&
+                    (it.expiresAtMs == null || it.expiresAtMs!! > nowMs)
+            }.sortedBy { it.createdAtMs }
+        }
+
         override suspend fun getMessagesForConversationOnce(
             ownerUserId: String,
             conversationId: String
         ): List<TelefamChatMessageEntity> = messages.value.values.filter {
             it.ownerUserId == ownerUserId && it.conversationId == conversationId
+        }.sortedBy { it.createdAtMs }
+
+        override suspend fun getMessagesForPeerOnce(
+            ownerUserId: String,
+            peerUserId: String
+        ): List<TelefamChatMessageEntity> = messages.value.values.filter {
+            it.ownerUserId == ownerUserId && it.peerUserId == peerUserId
         }.sortedBy { it.createdAtMs }
 
         override suspend fun getMessageOnce(

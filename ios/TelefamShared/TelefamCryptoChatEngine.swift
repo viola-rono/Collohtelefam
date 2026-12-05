@@ -62,6 +62,7 @@ public actor TelefamCryptoChatEngine {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var cachedMasterKey: SymmetricKey?
+    private var confirmedRegisteredUsers: Set<String> = []
 
     public init(authApi: TelefamAuthApi = TelefamEncryptedApiClient()) {
         self.authApi = authApi
@@ -77,11 +78,15 @@ public actor TelefamCryptoChatEngine {
         deviceFpHash: String
     ) async -> Bool {
         var state = await loadOrProvisionState(session: session, deviceFpHash: deviceFpHash)
-        if !state.publishedToServer && TelefamNetworkMonitor.shared.isConnected {
+        let needsVerify = !state.publishedToServer || !confirmedRegisteredUsers.contains(session.userId)
+        if needsVerify && TelefamNetworkMonitor.shared.isConnected {
             let uploaded = await publishPublicKeys(session: session, deviceFpHash: deviceFpHash, state: state)
             if uploaded {
-                state.publishedToServer = true
-                saveLocalState(userId: session.userId, state: state)
+                confirmedRegisteredUsers.insert(session.userId)
+                if !state.publishedToServer {
+                    state.publishedToServer = true
+                    saveLocalState(userId: session.userId, state: state)
+                }
                 _ = await pushBackup(session: session, deviceFpHash: deviceFpHash, state: state)
             }
             return uploaded
@@ -286,6 +291,7 @@ public actor TelefamCryptoChatEngine {
     }
 
     public func clearState(userId: String) {
+        confirmedRegisteredUsers.remove(userId)
         if let key = sanitizeFileKey(userId) {
             try? FileManager.default.removeItem(at: baseDir.appendingPathComponent("e2ee_state_\(key).enc"))
             try? FileManager.default.removeItem(at: baseDir.appendingPathComponent("e2ee_safety_\(key).enc"))
@@ -320,6 +326,7 @@ public actor TelefamCryptoChatEngine {
             )
             saveLocalState(userId: session.userId, state: restoredCopy)
             if await publishPublicKeys(session: session, deviceFpHash: deviceFpHash, state: restoredCopy) {
+                confirmedRegisteredUsers.insert(session.userId)
                 restoredCopy.publishedToServer = true
                 saveLocalState(userId: session.userId, state: restoredCopy)
             }
@@ -330,6 +337,7 @@ public actor TelefamCryptoChatEngine {
         saveLocalState(userId: session.userId, state: fresh)
         if TelefamNetworkMonitor.shared.isConnected,
            await publishPublicKeys(session: session, deviceFpHash: deviceFpHash, state: fresh) {
+            confirmedRegisteredUsers.insert(session.userId)
             fresh.publishedToServer = true
             saveLocalState(userId: session.userId, state: fresh)
             _ = await pushBackup(session: session, deviceFpHash: deviceFpHash, state: fresh)

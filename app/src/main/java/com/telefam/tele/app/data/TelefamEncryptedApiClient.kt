@@ -497,8 +497,23 @@ class TelefamEncryptedApiClient(
             okHttp.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val bytes = resp.body?.bytes() ?: return@use null
-                if (bytes.isEmpty() || bytes.size > 1_200_000) return@use null
+                if (bytes.isEmpty() || bytes.size > 4_194_304) return@use null
                 bytes
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchPlainTextUrl(url: String): String? = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+            return@withContext null
+        }
+        if (!TelefamErrorMapper.isNetworkAvailable(context)) return@withContext null
+        runCatching {
+            val req = Request.Builder().url(cleanUrl).get().build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
             }
         }.getOrNull()
     }

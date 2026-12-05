@@ -81,23 +81,24 @@ class TelefamChatRepository(
     private val pendingSendAdapter = moshi.adapter(TelefamPendingChatSendPayloadDto::class.java)
     private val pendingReceiptAdapter = moshi.adapter(TelefamPendingChatReceiptPayloadDto::class.java)
     private val pendingPrefsAdapter = moshi.adapter(TelefamPendingChatPrefsPayloadDto::class.java)
-    private val chatSyncMutex = Mutex()
 
     fun canonicalConversationId(userA: String, userB: String): String {
-        return if (userA <= userB) "conv_${userA}_$userB" else "conv_${userB}_$userA"
+        return if (userA <= userB) "$userA::$userB" else "$userB::$userA"
     }
 
     fun observeConversations(ownerUserId: String): Flow<List<TelefamConversationUiItem>> {
         return profileDao.observeConversations(ownerUserId).map { rows ->
             rows.mapNotNull { decryptConversation(it) }
+                .groupBy { it.peerProfile.userId }
+                .values
+                .mapNotNull { list -> list.maxByOrNull { maxOf(it.updatedAtEpochMs, it.lastMessageTimestampMs) } }
                 .sortedByDescending { maxOf(it.updatedAtEpochMs, it.lastMessageTimestampMs) }
         }
     }
 
     fun observeMessages(ownerUserId: String, peerUserId: String): Flow<List<TelefamChatMessageItem>> {
-        val convId = canonicalConversationId(ownerUserId, peerUserId)
         val now = System.currentTimeMillis()
-        return profileDao.observeMessagesForConversation(ownerUserId, convId, now).map { rows ->
+        return profileDao.observeMessagesForPeer(ownerUserId, peerUserId, now).map { rows ->
             rows.mapNotNull { decryptMessage(it) }
                 .filter { it.expiresAtEpochMs == null || it.expiresAtEpochMs > System.currentTimeMillis() }
         }
@@ -130,7 +131,8 @@ class TelefamChatRepository(
         }
         if (res is TelefamResult.Success) {
             for (summary in res.data.items) {
-                val existing = profileDao.getConversationOnce(ownerUserId, summary.conversationId)
+                val existing = (profileDao.getConversationOnce(ownerUserId, summary.conversationId)
+                    ?: profileDao.getConversationByPeerOnce(ownerUserId, summary.peerProfile.userId))
                     ?.let { decryptConversation(it) }
                 var previewText = existing?.lastMessagePreview.orEmpty()
                 var contentKind = existing?.lastMessageContentKind ?: "TEXT"
@@ -285,7 +287,8 @@ class TelefamChatRepository(
                 val session = ensureValidAccessToken() ?: return
                 val fpHash = deviceFingerprintProvider()
                 val decryptedItem = decryptWireAndPersist(session, fpHash, wire) ?: return
-                val existingConv = profileDao.getConversationOnce(ownerUserId, wire.conversationId)
+                val existingConv = (profileDao.getConversationOnce(ownerUserId, wire.conversationId)
+                    ?: profileDao.getConversationByPeerOnce(ownerUserId, wire.senderId))
                     ?.let { decryptConversation(it) }
                 val isViewingNow = activeChatPeerId == wire.senderId
                 val nextUnread = if (isViewingNow) 0 else (existingConv?.unreadCount ?: 0) + 1
@@ -371,7 +374,9 @@ class TelefamChatRepository(
         payload: TelefamDecryptedChatPayloadDto
     ): TelefamChatMessageItem {
         val convId = canonicalConversationId(ownerUserId, peerProfile.userId)
-        val existingConv = profileDao.getConversationOnce(ownerUserId, convId)?.let { decryptConversation(it) }
+        val existingConv = (profileDao.getConversationOnce(ownerUserId, convId)
+            ?: profileDao.getConversationByPeerOnce(ownerUserId, peerProfile.userId))
+            ?.let { decryptConversation(it) }
         val ttl = existingConv?.disappearingTtlSeconds ?: 0L
         val now = System.currentTimeMillis()
         val expiresAt = if (ttl > 0L) now + ttl * 1000L else null
@@ -522,9 +527,8 @@ class TelefamChatRepository(
         ownerUserId: String,
         peerUserId: String
     ): List<TelefamChatMessageItem> {
-        val convId = canonicalConversationId(ownerUserId, peerUserId)
         val now = System.currentTimeMillis()
-        return profileDao.getMessagesForConversationOnce(ownerUserId, convId)
+        return profileDao.getMessagesForPeerOnce(ownerUserId, peerUserId)
             .mapNotNull { decryptMessage(it) }
             .filter { it.expiresAtEpochMs == null || it.expiresAtEpochMs > now }
             .filter {
@@ -586,14 +590,17 @@ class TelefamChatRepository(
         }
     }
 
-    suspend fun syncPendingChatOps(): Boolean = chatSyncMutex.withLock {
+    suspend fun syncPendingChatOps(): Boolean = processChatSyncMutex.withLock {
         val allOps = profileDao.getAllPendingOps().filter {
             it.opType == OP_SEND_CHAT_MSG ||
                 it.opType == OP_SEND_CHAT_RECEIPT ||
                 it.opType == OP_UPDATE_CHAT_PREFS
         }
         if (allOps.isEmpty()) return@withLock true
-        if (!isNetworkAvailable()) return@withLock false
+        if (!isNetworkAvailable()) {
+            scheduleBackgroundSync()
+            return@withLock false
+        }
 
         var activeSession = ensureValidAccessToken() ?: return@withLock false
         val fpHash = deviceFingerprintProvider()
@@ -798,6 +805,9 @@ class TelefamChatRepository(
                 }
             }
         }
+        if (!allSucceeded) {
+            scheduleBackgroundSync()
+        }
         allSucceeded
     }
 
@@ -943,7 +953,9 @@ class TelefamChatRepository(
                 createdAtMs = System.currentTimeMillis()
             )
         )
-        scheduleBackgroundSync()
+        if (!isNetworkAvailable()) {
+            scheduleBackgroundSync()
+        }
     }
 
     private suspend fun ensureValidAccessToken(): TelefamAuthSessionResponseDto? {
@@ -977,5 +989,6 @@ class TelefamChatRepository(
         const val OP_SEND_CHAT_MSG = "SEND_CHAT_MSG"
         const val OP_SEND_CHAT_RECEIPT = "SEND_CHAT_RECEIPT"
         const val OP_UPDATE_CHAT_PREFS = "UPDATE_CHAT_PREFS"
+        private val processChatSyncMutex = Mutex()
     }
 }

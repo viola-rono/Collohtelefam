@@ -13,22 +13,17 @@ public enum TelefamFingerprintProvider {
     public static func deviceFingerprintHash() -> String {
         let salt = getOrCreateInstallSalt()
         let model: String
-        let systemVersion: String
         #if os(iOS)
         model = UIDevice.current.model
-        systemVersion = UIDevice.current.systemVersion
         #elseif os(watchOS)
         model = WKInterfaceDevice.current().model
-        systemVersion = WKInterfaceDevice.current().systemVersion
         #else
         model = "Apple"
-        systemVersion = ProcessInfo.processInfo.operatingSystemVersionString
         #endif
 
         let signals = [
             "platform=Apple",
             "model=\(model)",
-            "os=\(systemVersion)",
             "cpus=\(ProcessInfo.processInfo.processorCount)",
             "bundle=\(Bundle.main.bundleIdentifier ?? "com.telefam.tele.app")"
         ].joined(separator: "|")

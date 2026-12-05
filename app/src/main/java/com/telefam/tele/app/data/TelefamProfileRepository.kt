@@ -207,7 +207,6 @@ class TelefamProfileRepository(
     private val settingsBundleAdapter = moshi.adapter(TelefamCachedSettingsBundleDto::class.java)
     private val pendingPrivacyAdapter = moshi.adapter(TelefamPendingPrivacyPayloadDto::class.java)
     private val pendingAppearanceAdapter = moshi.adapter(TelefamPendingAppearancePayloadDto::class.java)
-    private val syncMutex = Mutex()
 
     override fun observeProfile(userId: String): Flow<TelefamCachedProfileState> {
         return combine(
@@ -869,7 +868,7 @@ class TelefamProfileRepository(
         }
     }
 
-    override suspend fun syncPendingOperations(): Boolean = syncMutex.withLock {
+    override suspend fun syncPendingOperations(): Boolean = processSyncMutex.withLock {
         val pendingOps = profileDao.getAllPendingOps()
         if (pendingOps.isEmpty()) return@withLock true
         if (!isNetworkAvailable()) return@withLock false
@@ -962,7 +961,7 @@ class TelefamProfileRepository(
                             mergeServerProfileReplacingPending(op.userId, res.data)
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, onRefreshSession = {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
                                 activeSession = it
                             })) {
                                 return@withLock false
@@ -991,7 +990,7 @@ class TelefamProfileRepository(
                             mergeServerProfileReplacingPending(op.userId, res.data.ownerProfile)
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, onRefreshSession = {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
                                 activeSession = it
                             })) {
                                 return@withLock false
@@ -1019,7 +1018,7 @@ class TelefamProfileRepository(
                             cacheContact(op.userId, res.data, displayOrder = 0)
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, onRefreshSession = {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
                                 activeSession = it
                             })) {
                                 return@withLock false
@@ -1052,7 +1051,7 @@ class TelefamProfileRepository(
                             mergeServerProfileReplacingPending(op.userId, res.data.ownerProfile)
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, onRefreshSession = {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
                                 activeSession = it
                             })) {
                                 return@withLock false
@@ -1080,7 +1079,7 @@ class TelefamProfileRepository(
                             profileDao.deletePendingOp(op.opId)
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, onRefreshSession = {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
                                 activeSession = it
                             })) {
                                 return@withLock false
@@ -1117,7 +1116,7 @@ class TelefamProfileRepository(
                             saveEncryptedSettingsBundle(op.userId, cur.copy(privacy = res.data))
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, onRefreshSession = {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
                                 activeSession = it
                             })) {
                                 return@withLock false
@@ -1147,7 +1146,7 @@ class TelefamProfileRepository(
                             saveEncryptedSettingsBundle(op.userId, cur.copy(appearance = res.data))
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, onRefreshSession = {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
                                 activeSession = it
                             })) {
                                 return@withLock false
@@ -1164,11 +1163,12 @@ class TelefamProfileRepository(
     private suspend fun handlePendingFailure(
         op: TelefamPendingSyncEntity,
         error: TelefamApiFailure,
+        failedAccessToken: String,
         onRefreshSession: (TelefamAuthSessionResponseDto) -> Unit
     ): Boolean {
         return when (error) {
             is TelefamApiFailure.Unauthorized -> {
-                val refreshed = forceRefreshSession(null) ?: return false
+                val refreshed = forceRefreshSession(failedAccessToken) ?: return false
                 onRefreshSession(refreshed)
                 true
             }
@@ -1403,6 +1403,7 @@ class TelefamProfileRepository(
         const val OP_UPDATE_PRIVACY = "UPDATE_PRIVACY"
         const val OP_UPDATE_APPEARANCE = "UPDATE_APPEARANCE"
         private const val UNIQUE_SYNC_WORK_NAME = "telefam_profile_background_sync"
+        private val processSyncMutex = Mutex()
 
         fun scheduleWorkManagerSync(context: Context) {
             val constraints = Constraints.Builder()

@@ -66,7 +66,7 @@ public actor TelefamChatStore {
     }
 
     public func canonicalConversationId(_ userA: String, _ userB: String) -> String {
-        userA <= userB ? "conv_\(userA)_\(userB)" : "conv_\(userB)_\(userA)"
+        userA <= userB ? "\(userA)::\(userB)" : "\(userB)::\(userA)"
     }
 
     public func loadCachedConversations(ownerUserId: String) async -> [TelefamConversationUiItem] {
@@ -675,8 +675,7 @@ public actor TelefamChatStore {
                         removePendingOp(opId: op.opId)
                         markMessageFailed(ownerUserId: activeSession.userId, peerUserId: sendOp.peerUserId, messageId: sendOp.messageId)
                     } else {
-                        ops[idx] = op
-                        savePendingOps(ops.filter { e in loadPendingOps().contains { $0.opId == e.opId } })
+                        updatePendingOpAttempt(opId: op.opId, attemptCount: op.attemptCount)
                     }
 
                 case .success(let envelope):
@@ -724,8 +723,7 @@ public actor TelefamChatStore {
                             removePendingOp(opId: op.opId)
                             markMessageFailed(ownerUserId: activeSession.userId, peerUserId: sendOp.peerUserId, messageId: sendOp.messageId)
                         } else {
-                            ops[idx] = op
-                            savePendingOps(ops.filter { e in loadPendingOps().contains { $0.opId == e.opId } })
+                            updatePendingOpAttempt(opId: op.opId, attemptCount: op.attemptCount)
                         }
                     }
                 }
@@ -758,8 +756,7 @@ public actor TelefamChatStore {
                     if op.attemptCount >= 5 {
                         removePendingOp(opId: op.opId)
                     } else {
-                        ops[idx] = op
-                        savePendingOps(ops.filter { e in loadPendingOps().contains { $0.opId == e.opId } })
+                        updatePendingOpAttempt(opId: op.opId, attemptCount: op.attemptCount)
                     }
                 }
 
@@ -797,8 +794,7 @@ public actor TelefamChatStore {
                     if op.attemptCount >= 5 {
                         removePendingOp(opId: op.opId)
                     } else {
-                        ops[idx] = op
-                        savePendingOps(ops.filter { e in loadPendingOps().contains { $0.opId == e.opId } })
+                        updatePendingOpAttempt(opId: op.opId, attemptCount: op.attemptCount)
                     }
                 }
             }
@@ -1050,6 +1046,14 @@ public actor TelefamChatStore {
         savePendingOps(filtered)
     }
 
+    private func updatePendingOpAttempt(opId: String, attemptCount: Int) {
+        var current = loadPendingOps()
+        if let idx = current.firstIndex(where: { $0.opId == opId }) {
+            current[idx].attemptCount = attemptCount
+            savePendingOps(current)
+        }
+    }
+
     private func sanitizeFileKey(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 3, trimmed.count <= 96,
@@ -1095,25 +1099,16 @@ public actor TelefamStickerStore {
         guard TelefamNetworkMonitor.shared.isConnected else { return }
 
         for cat in categories {
-            let res = await authApi.queryStickerCatalog(
-                TelefamStickerCatalogRequestDto(
-                    sessionToken: session.sessionToken,
-                    deviceFingerprintHash: deviceFpHash,
-                    category: cat,
-                    query: "",
-                    cursor: nil,
-                    limit: 20
-                )
-            )
-            if case .success(let catalog) = res {
+            if let catalog = await fetchBackendOrDirectAtlas(
+                session: session,
+                deviceFpHash: deviceFpHash,
+                category: cat,
+                query: "",
+                cursor: nil,
+                limit: 24
+            ), !catalog.items.isEmpty {
                 upsertCatalogItems(catalog.items)
-                for item in catalog.items.prefix(8) {
-                    let key = cacheKeyFor(item)
-                    if !FileManager.default.fileExists(atPath: mediaDir.appendingPathComponent("\(key).enc").path),
-                       let bytes = await authApi.downloadAssetBytes(urlString: item.mediaUrl) {
-                        writeEncryptedMedia(key: key, bytes: bytes)
-                    }
-                }
+                await downloadBatchConcurrently(Array(catalog.items.prefix(24)))
             }
         }
     }
@@ -1129,23 +1124,20 @@ public actor TelefamStickerStore {
         let cleanCat = category.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if let session, TelefamNetworkMonitor.shared.isConnected {
-            let res = await authApi.queryStickerCatalog(
-                TelefamStickerCatalogRequestDto(
-                    sessionToken: session.sessionToken,
-                    deviceFingerprintHash: deviceFpHash,
-                    category: cleanCat,
-                    query: cleanQuery,
-                    cursor: cursor,
-                    limit: limit
-                )
-            )
-            if case .success(let remote) = res {
-                if cleanQuery.isEmpty && cursor == nil && !remote.items.isEmpty {
-                    upsertCatalogItems(remote.items)
-                }
-                return remote
+        if TelefamNetworkMonitor.shared.isConnected,
+           let remote = await fetchBackendOrDirectAtlas(
+               session: session,
+               deviceFpHash: deviceFpHash,
+               category: cleanCat,
+               query: cleanQuery,
+               cursor: cursor,
+               limit: limit
+           ),
+           (!remote.items.isEmpty || !cleanQuery.isEmpty) {
+            if cleanQuery.isEmpty && cursor == nil && !remote.items.isEmpty {
+                upsertCatalogItems(remote.items)
             }
+            return remote
         }
 
         let source = readCachedCatalog().isEmpty ? Self.fallbackBuiltinStickers() : readCachedCatalog()
@@ -1173,17 +1165,157 @@ public actor TelefamStickerStore {
         if let local = readEncryptedMedia(key: key) {
             return local
         }
-        guard TelefamNetworkMonitor.shared.isConnected,
-              let bytes = await authApi.downloadAssetBytes(urlString: item.mediaUrl) else {
-            return nil
+        guard TelefamNetworkMonitor.shared.isConnected else { return nil }
+        var bytes = await authApi.downloadAssetBytes(urlString: item.mediaUrl)
+        if bytes == nil && !item.previewUrl.isEmpty && item.previewUrl != item.mediaUrl {
+            bytes = await authApi.downloadAssetBytes(urlString: item.previewUrl)
         }
-        writeEncryptedMedia(key: key, bytes: bytes)
-        return bytes
+        guard let fetched = bytes else { return nil }
+        writeEncryptedMedia(key: key, bytes: fetched)
+        return fetched
     }
 
     public func loadCachedBytesIfPresent(stickerId: String, mediaUrl: String) async -> Data? {
         let digest = TelefamNativeBridge.computeStickerCacheDigest(stickerId: stickerId, mediaUrl: mediaUrl)
         return readEncryptedMedia(key: "stk_\(digest)")
+    }
+
+    private func downloadBatchConcurrently(_ items: [TelefamStickerItemDto]) async {
+        await withTaskGroup(of: Void.self) { group in
+            for item in items {
+                let key = cacheKeyFor(item)
+                let path = mediaDir.appendingPathComponent("\(key).enc").path
+                if FileManager.default.fileExists(atPath: path) { continue }
+                group.addTask { [authApi] in
+                    var data = await authApi.downloadAssetBytes(urlString: item.mediaUrl)
+                    if data == nil && !item.previewUrl.isEmpty && item.previewUrl != item.mediaUrl {
+                        data = await authApi.downloadAssetBytes(urlString: item.previewUrl)
+                    }
+                    if let fetched = data {
+                        await self.storeDownloadedSticker(key: key, bytes: fetched)
+                    }
+                }
+            }
+        }
+    }
+
+    private func storeDownloadedSticker(key: String, bytes: Data) {
+        writeEncryptedMedia(key: key, bytes: bytes)
+    }
+
+    private func fetchBackendOrDirectAtlas(
+        session: TelefamAuthSessionResponseDto?,
+        deviceFpHash: String,
+        category: String,
+        query: String,
+        cursor: String?,
+        limit: Int
+    ) async -> TelefamStickerCatalogResponseDto? {
+        if let session {
+            let res = await authApi.queryStickerCatalog(
+                TelefamStickerCatalogRequestDto(
+                    sessionToken: session.sessionToken,
+                    deviceFingerprintHash: deviceFpHash,
+                    category: category,
+                    query: query,
+                    cursor: cursor,
+                    limit: limit
+                )
+            )
+            if case .success(let remote) = res,
+               (!remote.items.isEmpty || !query.isEmpty) {
+                return remote
+            }
+        }
+        return await fetchDirectAtlasCatalog(category: category, query: query, cursor: cursor, limit: limit)
+    }
+
+    private func fetchDirectAtlasCatalog(
+        category: String,
+        query: String,
+        cursor: String?,
+        limit: Int
+    ) async -> TelefamStickerCatalogResponseDto? {
+        let apiType: String
+        switch category.uppercased() {
+        case "GIF": apiType = "gifs"
+        case "CLIP": apiType = "clips"
+        case "EMOJI": apiType = "emojis"
+        default: apiType = "stickers"
+        }
+        let page = max(1, Int(cursor ?? "1") ?? 1)
+        let perPage = max(1, min(50, limit))
+        var comps = URLComponents(string: "\(Self.atlasBase)/api/public/search")
+        var queryItems = [
+            URLQueryItem(name: "type", value: apiType),
+            URLQueryItem(name: "page", value: String(page)),
+            URLQueryItem(name: "per_page", value: String(perPage))
+        ]
+        if !query.isEmpty {
+            queryItems.append(URLQueryItem(name: "q", value: query))
+        }
+        comps?.queryItems = queryItems
+        guard let url = comps?.url,
+              let data = await authApi.downloadAssetBytes(urlString: url.absoluteString),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawItems = json["items"] as? [[String: Any]] else {
+            return nil
+        }
+
+        let hasNext = (json["has_next"] as? Bool) ?? false
+        let respPage = (json["page"] as? Int) ?? page
+        var parsed: [TelefamStickerItemDto] = []
+        for (idx, obj) in rawItems.enumerated() {
+            let id = (obj["id"] as? String)?.isEmpty == false ? (obj["id"] as! String) : "atlas_\(respPage)_\(idx)"
+            let title = (obj["title"] as? String)?.isEmpty == false ? (obj["title"] as! String) : "Mood Sticker"
+            let rawType = (obj["type"] as? String)?.lowercased() ?? ""
+            let mappedCat: String
+            switch rawType {
+            case "gifs", "gif": mappedCat = "GIF"
+            case "clips", "clip": mappedCat = "CLIP"
+            case "emojis", "emoji": mappedCat = "EMOJI"
+            default: mappedCat = (category == "ALL") ? "STICKER" : category
+            }
+            let preview = (obj["preview"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let download = (obj["download"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let ext = (obj["ext"] as? String)?.lowercased() ?? ""
+            let mediaUrl: String
+            if mappedCat == "CLIP" && !preview.isEmpty {
+                mediaUrl = preview
+            } else if ext == "mp4" && !preview.isEmpty {
+                mediaUrl = preview
+            } else if !download.isEmpty && !download.lowercased().hasSuffix(".mp4") {
+                mediaUrl = download
+            } else if !preview.isEmpty {
+                mediaUrl = preview
+            } else {
+                mediaUrl = download
+            }
+            guard !mediaUrl.isEmpty else { continue }
+            let emoji = mappedCat == "GIF" ? "✨" : (mappedCat == "CLIP" ? "🎬" : (mappedCat == "EMOJI" ? "😊" : "🌟"))
+            let digest = TelefamNativeBridge.computeStickerCacheDigest(stickerId: id, mediaUrl: mediaUrl)
+            parsed.append(
+                TelefamStickerItemDto(
+                    stickerId: id,
+                    category: mappedCat,
+                    title: String(title.prefix(40)),
+                    mood: "mood",
+                    emoji: emoji,
+                    mediaUrl: mediaUrl,
+                    previewUrl: preview.isEmpty ? mediaUrl : preview,
+                    animated: true,
+                    transparentBg: true,
+                    cacheDigest: digest
+                )
+            )
+        }
+        return TelefamStickerCatalogResponseDto(
+            items: parsed,
+            nextCursor: (hasNext && !parsed.isEmpty) ? String(respPage + 1) : nil,
+            hasMore: hasNext && !parsed.isEmpty,
+            totalCount: parsed.count,
+            sourceUrl: Self.atlasBase
+        )
     }
 
     public func clearStickerCache() async {

@@ -1071,7 +1071,47 @@ class TelefamBackendTest {
                 )
             )
         )
-        assertTrue(stickersResp.items.any { it.stickerId.contains("fox") && it.transparentBg && it.animated })
+        assertTrue(
+            stickersResp.items.any {
+                (it.stickerId.contains("fox") || it.title.contains("Fox", ignoreCase = true)) &&
+                    it.transparentBg &&
+                    it.animated
+            }
+        )
+    }
+
+    @Test
+    fun `sticker catalog service queries real klipdrop search schema across stickers gifs clips and emojis`() = kotlinx.coroutines.test.runTest {
+        val fetchedUrls = mutableListOf<String>()
+        val service = TelefamStickerCatalogService(
+            atlasBaseUrl = "https://open-mood-sticker-atlas.lovable.app",
+            remoteFetcher = { url ->
+                fetchedUrls.add(url)
+                when {
+                    url.contains("type=stickers") -> """
+                        {"type":"stickers","q":"happy","page":1,"has_next":true,"items":[{"id":"st1","title":"Happy Penguin Sticker","type":"stickers","preview":"https://static.klipy.com/p1.webp","download":"https://static.klipy.com/d1.gif","ext":"gif","width":300,"height":300}]}
+                    """.trimIndent()
+                    url.contains("type=clips") -> """
+                        {"type":"clips","q":null,"page":1,"has_next":false,"items":[{"id":"cl1","title":"Congrats Clip","type":"clips","preview":"https://static.klipy.com/c1.webp","download":"https://static.klipy.com/c1.mp4","ext":"mp4","width":832,"height":448}]}
+                    """.trimIndent()
+                    else -> null
+                }
+            }
+        )
+
+        val stickers = service.queryCatalog("STICKER", "happy", cursorRaw = "1", limitRaw = 24)
+        assertTrue(fetchedUrls.any { it.contains("/api/public/search?type=stickers&q=happy&page=1&per_page=24") })
+        assertEquals(1, stickers.items.size)
+        assertEquals("https://static.klipy.com/d1.gif", stickers.items.first().mediaUrl)
+        assertEquals("https://static.klipy.com/p1.webp", stickers.items.first().previewUrl)
+        assertEquals("2", stickers.nextCursor)
+        assertTrue(stickers.hasMore)
+
+        // Clips must map mediaUrl to animated .webp preview instead of .mp4 video
+        val clips = service.queryCatalog("CLIP", "", cursorRaw = null, limitRaw = 24)
+        assertEquals(1, clips.items.size)
+        assertEquals("CLIP", clips.items.first().category)
+        assertEquals("https://static.klipy.com/c1.webp", clips.items.first().mediaUrl)
     }
 
     @Test

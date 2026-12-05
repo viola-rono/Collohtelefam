@@ -86,6 +86,9 @@ interface TelefamProfileDao {
     @Query("SELECT * FROM telefam_chat_conversations WHERE ownerUserId = :ownerUserId AND conversationId = :conversationId LIMIT 1")
     suspend fun getConversationOnce(ownerUserId: String, conversationId: String): TelefamChatConversationEntity?
 
+    @Query("SELECT * FROM telefam_chat_conversations WHERE ownerUserId = :ownerUserId AND peerUserId = :peerUserId ORDER BY updatedAtMs DESC LIMIT 1")
+    suspend fun getConversationByPeerOnce(ownerUserId: String, peerUserId: String): TelefamChatConversationEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConversation(entity: TelefamChatConversationEntity)
 
@@ -102,10 +105,23 @@ interface TelefamProfileDao {
         nowMs: Long
     ): Flow<List<TelefamChatMessageEntity>>
 
+    @Query("SELECT * FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND peerUserId = :peerUserId AND (expiresAtMs IS NULL OR expiresAtMs > :nowMs) ORDER BY createdAtMs ASC")
+    fun observeMessagesForPeer(
+        ownerUserId: String,
+        peerUserId: String,
+        nowMs: Long
+    ): Flow<List<TelefamChatMessageEntity>>
+
     @Query("SELECT * FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND conversationId = :conversationId ORDER BY createdAtMs ASC")
     suspend fun getMessagesForConversationOnce(
         ownerUserId: String,
         conversationId: String
+    ): List<TelefamChatMessageEntity>
+
+    @Query("SELECT * FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND peerUserId = :peerUserId ORDER BY createdAtMs ASC")
+    suspend fun getMessagesForPeerOnce(
+        ownerUserId: String,
+        peerUserId: String
     ): List<TelefamChatMessageEntity>
 
     @Query("SELECT * FROM telefam_chat_messages WHERE ownerUserId = :ownerUserId AND messageId = :messageId LIMIT 1")

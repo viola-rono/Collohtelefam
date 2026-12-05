@@ -580,6 +580,7 @@ public final class TelefamAuthViewModel: ObservableObject {
         let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
         _ = await cryptoEngine.ensureInitializedAndBackedUp(session: activeSession, deviceFpHash: fpHash)
         await stickerStore.prefetchDefaultStickersSilently(session: activeSession, deviceFpHash: fpHash)
+        await hydrateStickerItemsFromCache(stickerItems)
         _ = await chatStore.syncPendingChatOps()
         let refreshedConvs = await chatStore.refreshConversations(ownerUserId: activeSession.userId)
         conversations = refreshedConvs
@@ -645,6 +646,7 @@ public final class TelefamAuthViewModel: ObservableObject {
             if activeChatPeer?.userId == contact.userId {
                 activeChatMessages = cached
             }
+            await hydrateMessageStickers(cached)
             if stickerItems.isEmpty {
                 await loadStickersPage(reset: true)
             }
@@ -657,6 +659,7 @@ public final class TelefamAuthViewModel: ObservableObject {
             if activeChatPeer?.userId == contact.userId {
                 activeChatMessages = refreshed
             }
+            await hydrateMessageStickers(refreshed)
             conversations = await chatStore.loadCachedConversations(ownerUserId: ownerId)
 
             let unreadIncomingIds = refreshed.filter { !$0.isOutgoing && $0.readAtEpochMs == nil }.map(\.messageId)
@@ -936,6 +939,7 @@ public final class TelefamAuthViewModel: ObservableObject {
         isStickersLoading = false
         isStickersLoadingMore = false
 
+        await hydrateStickerItemsFromCache(resp.items)
         for item in merged.prefix(12) {
             requestStickerPreviewBytes(item)
         }
@@ -946,6 +950,37 @@ public final class TelefamAuthViewModel: ObservableObject {
         Task {
             if let data = await stickerStore.loadOrFetchStickerBytes(item: sticker) {
                 stickerCachedBytesById[sticker.stickerId] = data
+            }
+        }
+    }
+
+    private func hydrateStickerItemsFromCache(_ items: [TelefamStickerItemDto]) async {
+        for item in items where stickerCachedBytesById[item.stickerId] == nil {
+            if let data = await stickerStore.loadCachedBytesIfPresent(stickerId: item.stickerId, mediaUrl: item.mediaUrl) {
+                stickerCachedBytesById[item.stickerId] = data
+            }
+        }
+    }
+
+    private func hydrateMessageStickers(_ msgs: [TelefamChatMessageItem]) async {
+        for msg in msgs {
+            guard let sid = msg.stickerId,
+                  let url = msg.stickerUrl,
+                  !sid.isEmpty,
+                  !url.isEmpty,
+                  stickerCachedBytesById[sid] == nil else {
+                continue
+            }
+            let item = TelefamStickerItemDto(
+                stickerId: sid,
+                category: msg.contentKind,
+                title: msg.stickerTitle ?? "",
+                mood: "",
+                emoji: msg.stickerEmoji ?? "",
+                mediaUrl: url
+            )
+            if let data = await stickerStore.loadOrFetchStickerBytes(item: item) {
+                stickerCachedBytesById[sid] = data
             }
         }
     }

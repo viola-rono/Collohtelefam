@@ -1,19 +1,53 @@
 package com.telefam.tele.app.data
 
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import com.telefam.tele.app.core.TelefamNativeCore
 import com.telefam.tele.app.data.local.TelefamCachedStickerEntity
 import com.telefam.tele.app.data.local.TelefamEncryptedMediaCache
 import com.telefam.tele.app.data.local.TelefamProfileDao
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.net.URLEncoder
+
+@JsonClass(generateAdapter = true)
+internal data class KlipdropAtlasItemDto(
+    val id: String = "",
+    val title: String = "",
+    val type: String = "",
+    val preview: String = "",
+    val download: String = "",
+    val ext: String = "",
+    val width: Int = 512,
+    val height: Int = 512
+)
+
+@JsonClass(generateAdapter = true)
+internal data class KlipdropAtlasSearchResponseDto(
+    val type: String = "",
+    val page: Int = 1,
+    val has_next: Boolean = false,
+    val items: List<KlipdropAtlasItemDto> = emptyList()
+)
 
 class TelefamStickerRepository(
     private val profileDao: TelefamProfileDao,
     private val mediaCache: TelefamEncryptedMediaCache,
     private val authApi: TelefamAuthApi,
     private val assetDownloader: suspend (String) -> ByteArray?,
-    private val isNetworkAvailable: () -> Boolean
+    private val isNetworkAvailable: () -> Boolean,
+    private val directAtlasFetcher: (suspend (String) -> String?)? = null
 ) {
+    private val atlasAdapter = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+        .adapter(KlipdropAtlasSearchResponseDto::class.java)
     suspend fun prefetchDefaultStickersSilently(
         session: TelefamAuthSessionResponseDto,
         deviceFpHash: String
@@ -26,27 +60,17 @@ class TelefamStickerRepository(
         if (!isNetworkAvailable()) return@withContext
 
         for (cat in categories) {
-            val res = authApi.queryStickerCatalog(
-                TelefamStickerCatalogRequestDto(
-                    sessionToken = session.sessionToken,
-                    deviceFingerprintHash = deviceFpHash,
-                    category = cat,
-                    query = "",
-                    cursor = null,
-                    limit = 20
-                )
+            val catalogResp = fetchBackendOrDirectAtlas(
+                session = session,
+                deviceFpHash = deviceFpHash,
+                category = cat,
+                query = "",
+                cursor = null,
+                limit = 24
             )
-            if (res is TelefamResult.Success) {
-                cacheEntitiesFromDtos(res.data.items)
-                res.data.items.take(8).forEach { item ->
-                    val key = cacheKeyFor(item)
-                    if (!mediaCache.exists(key)) {
-                        val bytes = assetDownloader(item.mediaUrl)
-                        if (bytes != null) {
-                            mediaCache.writeEncrypted(key, bytes)
-                        }
-                    }
-                }
+            if (catalogResp != null && catalogResp.items.isNotEmpty()) {
+                cacheEntitiesFromDtos(catalogResp.items)
+                downloadBatchConcurrently(catalogResp.items.take(24))
             }
         }
     }
@@ -60,22 +84,20 @@ class TelefamStickerRepository(
         limit: Int = 24
     ): TelefamStickerCatalogResponseDto = withContext(Dispatchers.IO) {
         val cleanCategory = category.trim().uppercase()
-        if (session != null && isNetworkAvailable()) {
-            val remote = authApi.queryStickerCatalog(
-                TelefamStickerCatalogRequestDto(
-                    sessionToken = session.sessionToken,
-                    deviceFingerprintHash = deviceFpHash,
-                    category = cleanCategory,
-                    query = query.trim(),
-                    cursor = cursor,
-                    limit = limit
-                )
+        if (isNetworkAvailable()) {
+            val remote = fetchBackendOrDirectAtlas(
+                session = session,
+                deviceFpHash = deviceFpHash,
+                category = cleanCategory,
+                query = query.trim(),
+                cursor = cursor,
+                limit = limit
             )
-            if (remote is TelefamResult.Success) {
-                if (query.isBlank() && cursor == null && remote.data.items.isNotEmpty()) {
-                    cacheEntitiesFromDtos(remote.data.items)
+            if (remote != null && (remote.items.isNotEmpty() || query.isNotBlank())) {
+                if (query.isBlank() && cursor == null && remote.items.isNotEmpty()) {
+                    cacheEntitiesFromDtos(remote.items)
                 }
-                return@withContext remote.data
+                return@withContext remote
             }
         }
 
@@ -125,15 +147,176 @@ class TelefamStickerRepository(
         val key = cacheKeyFor(item)
         mediaCache.readDecrypted(key)?.let { return@withContext it }
         if (!isNetworkAvailable()) return@withContext null
-        val bytes = assetDownloader(item.mediaUrl) ?: return@withContext null
+        val bytes = assetDownloader(item.mediaUrl)
+            ?: item.previewUrl.takeIf { it.isNotBlank() && it != item.mediaUrl }?.let { assetDownloader(it) }
+            ?: return@withContext null
         mediaCache.writeEncrypted(key, bytes)
         bytes
     }
 
+    suspend fun loadOrFetchStickerByIdAndUrl(stickerId: String, mediaUrl: String): ByteArray? = withContext(Dispatchers.IO) {
+        val key = cacheKeyForIdAndUrl(stickerId, mediaUrl)
+        mediaCache.readDecrypted(key)?.let { return@withContext it }
+        if (!isNetworkAvailable() || mediaUrl.isBlank()) return@withContext null
+        val bytes = assetDownloader(mediaUrl) ?: return@withContext null
+        mediaCache.writeEncrypted(key, bytes)
+        bytes
+    }
+
+    suspend fun loadCachedBytesForItems(items: List<TelefamStickerItemDto>): Map<String, ByteArray> = withContext(Dispatchers.IO) {
+        val out = mutableMapOf<String, ByteArray>()
+        for (item in items) {
+            val key = cacheKeyFor(item)
+            val bytes = mediaCache.readDecrypted(key)
+            if (bytes != null) {
+                out[item.stickerId] = bytes
+            }
+        }
+        out
+    }
+
     suspend fun loadCachedBytesIfPresent(stickerId: String, mediaUrl: String): ByteArray? = withContext(Dispatchers.IO) {
-        val digest = TelefamNativeCore.computeStickerCacheDigest(stickerId, mediaUrl)
-        val key = "stk_$digest"
+        val key = cacheKeyForIdAndUrl(stickerId, mediaUrl)
         mediaCache.readDecrypted(key)
+    }
+
+    private suspend fun downloadBatchConcurrently(items: List<TelefamStickerItemDto>) = coroutineScope {
+        val gate = Semaphore(6)
+        items.map { item ->
+            async {
+                gate.withPermit {
+                    val key = cacheKeyFor(item)
+                    if (!mediaCache.exists(key)) {
+                        val bytes = assetDownloader(item.mediaUrl)
+                            ?: item.previewUrl.takeIf { it.isNotBlank() && it != item.mediaUrl }?.let { assetDownloader(it) }
+                        if (bytes != null) {
+                            mediaCache.writeEncrypted(key, bytes)
+                        }
+                    }
+                }
+            }
+        }.awaitAll()
+    }
+
+    private suspend fun fetchBackendOrDirectAtlas(
+        session: TelefamAuthSessionResponseDto?,
+        deviceFpHash: String,
+        category: String,
+        query: String,
+        cursor: String?,
+        limit: Int
+    ): TelefamStickerCatalogResponseDto? {
+        if (session != null) {
+            val backendRes = authApi.queryStickerCatalog(
+                TelefamStickerCatalogRequestDto(
+                    sessionToken = session.sessionToken,
+                    deviceFingerprintHash = deviceFpHash,
+                    category = category,
+                    query = query,
+                    cursor = cursor,
+                    limit = limit
+                )
+            )
+            if (backendRes is TelefamResult.Success &&
+                (backendRes.data.items.isNotEmpty() || query.isNotBlank())
+            ) {
+                return backendRes.data
+            }
+        }
+        val fetcher = directAtlasFetcher ?: return null
+        return fetchDirectAtlasCatalog(
+            fetcher = fetcher,
+            category = category,
+            query = query,
+            cursor = cursor,
+            limit = limit
+        )
+    }
+
+    private suspend fun fetchDirectAtlasCatalog(
+        fetcher: suspend (String) -> String?,
+        category: String,
+        query: String,
+        cursor: String?,
+        limit: Int
+    ): TelefamStickerCatalogResponseDto? {
+        val apiType = when (category.uppercase()) {
+            "GIF" -> "gifs"
+            "CLIP" -> "clips"
+            "EMOJI" -> "emojis"
+            else -> "stickers"
+        }
+        val page = cursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val perPage = limit.coerceIn(1, 50)
+        val url = buildString {
+            append(ATLAS_BASE)
+            append("/api/public/search?type=").append(apiType)
+            if (query.isNotBlank()) {
+                append("&q=").append(URLEncoder.encode(query, "UTF-8"))
+            }
+            append("&page=").append(page)
+            append("&per_page=").append(perPage)
+        }
+        val raw = fetcher(url) ?: return null
+        return runCatching {
+            val root = atlasAdapter.fromJson(raw) ?: return null
+            val hasNext = root.has_next
+            val respPage = root.page.coerceAtLeast(1)
+            val out = mutableListOf<TelefamStickerItemDto>()
+            root.items.forEachIndexed { i, obj ->
+                val id = obj.id.ifBlank { "atlas_${respPage}_$i" }
+                val title = obj.title.ifBlank { "Mood Sticker" }
+                val rawType = obj.type.lowercase()
+                val mappedCat = when (rawType) {
+                    "gifs", "gif" -> "GIF"
+                    "clips", "clip" -> "CLIP"
+                    "emojis", "emoji" -> "EMOJI"
+                    else -> if (category == "ALL") "STICKER" else category
+                }
+                val preview = obj.preview.trim()
+                val download = obj.download.trim()
+                val ext = obj.ext.lowercase()
+                val resolvedMedia = when {
+                    mappedCat == "CLIP" && preview.isNotBlank() -> preview
+                    ext == "mp4" && preview.isNotBlank() -> preview
+                    download.isNotBlank() && !download.endsWith(".mp4", ignoreCase = true) -> download
+                    preview.isNotBlank() -> preview
+                    else -> download
+                }
+                if (resolvedMedia.isBlank()) return@forEachIndexed
+                val digest = TelefamNativeCore.computeStickerCacheDigest(id, resolvedMedia)
+                val emoji = when (mappedCat) {
+                    "GIF" -> "✨"
+                    "CLIP" -> "🎬"
+                    "EMOJI" -> "😊"
+                    else -> "🌟"
+                }
+                out.add(
+                    TelefamStickerItemDto(
+                        stickerId = id,
+                        category = mappedCat,
+                        title = title.take(40),
+                        mood = "mood",
+                        emoji = emoji,
+                        mediaUrl = resolvedMedia,
+                        previewUrl = preview.ifBlank { resolvedMedia },
+                        animated = true,
+                        transparentBg = true,
+                        width = obj.width.coerceIn(64, 2048),
+                        height = obj.height.coerceIn(64, 2048),
+                        packName = "Open Mood Atlas",
+                        cacheDigest = digest
+                    )
+                )
+            }
+            TelefamStickerCatalogResponseDto(
+                items = out,
+                nextCursor = if (hasNext && out.isNotEmpty()) (respPage + 1).toString() else null,
+                hasMore = hasNext && out.isNotEmpty(),
+                totalCount = out.size,
+                sourceUrl = ATLAS_BASE
+            )
+        }.getOrNull()
     }
 
     private suspend fun cacheEntitiesFromDtos(items: List<TelefamStickerItemDto>) {
@@ -159,6 +342,11 @@ class TelefamStickerRepository(
     private fun cacheKeyFor(item: TelefamStickerItemDto): String {
         val digest = item.cacheDigest.takeIf { it.length >= 16 }
             ?: TelefamNativeCore.computeStickerCacheDigest(item.stickerId, item.mediaUrl)
+        return "stk_${digest.take(64)}"
+    }
+
+    private fun cacheKeyForIdAndUrl(stickerId: String, mediaUrl: String): String {
+        val digest = TelefamNativeCore.computeStickerCacheDigest(stickerId, mediaUrl)
         return "stk_${digest.take(64)}"
     }
 

@@ -225,7 +225,10 @@ class TelefamAuthViewModel(
         assetDownloader = { url ->
             (authApi as? TelefamEncryptedApiClient)?.downloadStickerAsset(url)
         },
-        isNetworkAvailable = networkCheck
+        isNetworkAvailable = networkCheck,
+        directAtlasFetcher = { url ->
+            (authApi as? TelefamEncryptedApiClient)?.fetchPlainTextUrl(url)
+        }
     )
 
     private val webSocketClient = TelefamWebSocketClient(
@@ -546,6 +549,15 @@ class TelefamAuthViewModel(
             chatRepository.syncPendingChatOps()
             chatRepository.refreshConversations(session.userId)
             stickerRepository.prefetchDefaultStickersSilently(session, fpHash)
+            val currentItems = _uiState.value.stickerItems
+            if (currentItems.isNotEmpty()) {
+                val cachedMap = stickerRepository.loadCachedBytesForItems(currentItems)
+                if (cachedMap.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(stickerCachedBytesById = state.stickerCachedBytesById + cachedMap)
+                    }
+                }
+            }
             webSocketClient.connect(session.sessionToken, fpHash)
         }
         loadStickersPage(reset = true)
@@ -567,6 +579,7 @@ class TelefamAuthViewModel(
         chatMessagesObserverJob = viewModelScope.launch {
             chatRepository.observeMessages(session.userId, peer.userId).collect { msgs ->
                 _uiState.update { it.copy(activeChatMessages = msgs) }
+                hydrateMessageStickers(msgs)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -799,6 +812,7 @@ class TelefamAuthViewModel(
                 cursor = cursor,
                 limit = 24
             )
+            val cachedMap = stickerRepository.loadCachedBytesForItems(page.items)
             _uiState.update { current ->
                 val merged = if (reset) {
                     page.items
@@ -809,9 +823,42 @@ class TelefamAuthViewModel(
                     stickerItems = merged,
                     stickerNextCursor = page.nextCursor,
                     hasMoreStickers = page.hasMore,
+                    stickerCachedBytesById = if (cachedMap.isEmpty()) {
+                        current.stickerCachedBytesById
+                    } else {
+                        current.stickerCachedBytesById + cachedMap
+                    },
                     isStickersLoading = false,
                     isStickersLoadingMore = false
                 )
+            }
+            page.items.take(12).forEach { item ->
+                if (!cachedMap.containsKey(item.stickerId)) {
+                    ensureStickerPreviewBytes(item)
+                }
+            }
+        }
+    }
+
+    private fun hydrateMessageStickers(msgs: List<TelefamChatMessageItem>) {
+        val targets = msgs.mapNotNull { m ->
+            val sid = m.stickerId ?: return@mapNotNull null
+            val url = m.stickerUrl ?: return@mapNotNull null
+            if (_uiState.value.stickerCachedBytesById.containsKey(sid)) null else (sid to url)
+        }.distinctBy { it.first }
+        if (targets.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = mutableMapOf<String, ByteArray>()
+            for ((sid, url) in targets) {
+                val bytes = stickerRepository.loadOrFetchStickerByIdAndUrl(sid, url)
+                if (bytes != null) {
+                    loaded[sid] = bytes
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(stickerCachedBytesById = state.stickerCachedBytesById + loaded)
+                }
             }
         }
     }

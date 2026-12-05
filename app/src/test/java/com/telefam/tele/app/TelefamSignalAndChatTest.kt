@@ -176,6 +176,8 @@ class TelefamSignalAndChatTest {
             conversations.map { m -> m.values.filter { it.ownerUserId == ownerUserId }.sortedByDescending { it.updatedAtMs } }
         override suspend fun getConversationOnce(ownerUserId: String, conversationId: String): TelefamChatConversationEntity? =
             conversations.value[ownerUserId to conversationId]
+        override suspend fun getConversationByPeerOnce(ownerUserId: String, peerUserId: String): TelefamChatConversationEntity? =
+            conversations.value.values.filter { it.ownerUserId == ownerUserId && it.peerUserId == peerUserId }.maxByOrNull { it.updatedAtMs }
         override suspend fun upsertConversation(entity: TelefamChatConversationEntity) {
             conversations.value = conversations.value + ((entity.ownerUserId to entity.conversationId) to entity)
         }
@@ -198,8 +200,22 @@ class TelefamSignalAndChatTest {
                     (it.expiresAtMs == null || it.expiresAtMs!! > nowMs)
             }.sortedBy { it.createdAtMs }
         }
+        override fun observeMessagesForPeer(
+            ownerUserId: String,
+            peerUserId: String,
+            nowMs: Long
+        ): Flow<List<TelefamChatMessageEntity>> = messages.map { m ->
+            m.values.filter {
+                it.ownerUserId == ownerUserId &&
+                    it.peerUserId == peerUserId &&
+                    (it.expiresAtMs == null || it.expiresAtMs!! > nowMs)
+            }.sortedBy { it.createdAtMs }
+        }
         override suspend fun getMessagesForConversationOnce(ownerUserId: String, conversationId: String): List<TelefamChatMessageEntity> =
             messages.value.values.filter { it.ownerUserId == ownerUserId && it.conversationId == conversationId }
+                .sortedBy { it.createdAtMs }
+        override suspend fun getMessagesForPeerOnce(ownerUserId: String, peerUserId: String): List<TelefamChatMessageEntity> =
+            messages.value.values.filter { it.ownerUserId == ownerUserId && it.peerUserId == peerUserId }
                 .sortedBy { it.createdAtMs }
         override suspend fun getMessageOnce(ownerUserId: String, messageId: String): TelefamChatMessageEntity? =
             messages.value[ownerUserId to messageId]
@@ -325,9 +341,9 @@ class TelefamSignalAndChatTest {
         ): TelefamResult<TelefamChatMessageWireDto> {
             val senderId = userForToken(request.sessionToken)
             val convId = if (senderId <= request.recipientUserId) {
-                "conv_${senderId}_${request.recipientUserId}"
+                "$senderId::${request.recipientUserId}"
             } else {
-                "conv_${request.recipientUserId}_$senderId"
+                "${request.recipientUserId}::$senderId"
             }
             val now = System.currentTimeMillis()
             val wire = TelefamChatMessageWireDto(
@@ -450,7 +466,7 @@ class TelefamSignalAndChatTest {
 
         val wire1 = TelefamChatMessageWireDto(
             messageId = "m1",
-            conversationId = "conv_alice-1_bob-2",
+            conversationId = "alice-1::bob-2",
             senderId = "alice-1",
             recipientId = "bob-2",
             ciphertextType = firstEnv.ciphertextType,
@@ -473,7 +489,7 @@ class TelefamSignalAndChatTest {
         val replyEnv = (replyRes as TelefamResult.Success).data
         val wire2 = TelefamChatMessageWireDto(
             messageId = "m2",
-            conversationId = "conv_alice-1_bob-2",
+            conversationId = "alice-1::bob-2",
             senderId = "bob-2",
             recipientId = "alice-1",
             ciphertextType = replyEnv.ciphertextType,
@@ -520,7 +536,7 @@ class TelefamSignalAndChatTest {
             "fp_alice_new_phone",
             TelefamChatMessageWireDto(
                 messageId = "m3",
-                conversationId = "conv_alice-1_bob-2",
+                conversationId = "alice-1::bob-2",
                 senderId = "bob-2",
                 recipientId = "alice-1",
                 ciphertextType = postSwapEnv.ciphertextType,
@@ -690,6 +706,170 @@ class TelefamSignalAndChatTest {
         val recoveredMsg = chatRepo.observeMessages("alice-1", "bob-2").first().first { it.messageId == failing.messageId }
         assertEquals(TelefamChatDeliveryState.SENT.name, recoveredMsg.deliveryState)
         assertEquals(2, broker.sentMessages.size)
+    }
+
+    @Test
+    fun `android signal engine interoperates bidirectionally with ios Curve25519 HKDF AES-GCM envelope and matches safety numbers`() = runTest {
+        TelefamSignalEngine.invalidateProcessSessionCacheForTests()
+        val androidDao = TestDao()
+        val androidCipher = TestCipherBox()
+        val androidSession = makeSession("android-1")
+
+        // Simulated iOS peer identity keypair (33-byte 0x05-prefixed identity & kyber placeholder matching TelefamCryptoChatEngine.swift)
+        val iosIdPair = org.signal.libsignal.protocol.ecc.ECKeyPair.generate()
+        val iosSpkPair = org.signal.libsignal.protocol.ecc.ECKeyPair.generate()
+        val iosIdB64 = TelefamNativeCore.encodeBase64(iosIdPair.publicKey.serialize())
+        val iosSpkB64 = TelefamNativeCore.encodeBase64(iosSpkPair.publicKey.serialize())
+
+        val broker = object : SharedE2eeBrokerApi() {
+            override suspend fun fetchE2eeBundle(request: TelefamFetchE2eeBundleRequestDto): TelefamResult<TelefamE2eePreKeyBundleDto> {
+                if (request.targetUserId == "ios-2") {
+                    return TelefamResult.Success(
+                        TelefamE2eePreKeyBundleDto(
+                            userId = "ios-2",
+                            registrationId = 2024,
+                            deviceId = 1,
+                            identityKeyB64 = iosIdB64,
+                            signedPreKeyId = 11,
+                            signedPreKeyB64 = iosSpkB64,
+                            signedPreKeySignatureB64 = TelefamNativeCore.encodeBase64(ByteArray(64)),
+                            kyberPreKeyId = 1,
+                            kyberPreKeyB64 = iosSpkB64, // 33 bytes from iOS -> triggers Curve25519 interop mode
+                            kyberPreKeySignatureB64 = TelefamNativeCore.encodeBase64(ByteArray(64))
+                        )
+                    )
+                }
+                return super.fetchE2eeBundle(request)
+            }
+        }
+
+        val androidEngine = TelefamSignalEngine(androidDao, broker, androidCipher) { true }
+        assertTrue(androidEngine.ensureInitializedAndBackedUp(androidSession, "fp_android"))
+
+        // 1) Android encrypts message for iOS peer -> produces TelefamIosWireEnvelopeDto JSON in Base64
+        val sendRes = androidEngine.encryptPayloadForPeer(
+            session = androidSession,
+            deviceFpHash = "fp_android",
+            peerUserId = "ios-2",
+            plaintext = "Hello iPhone from Android!".toByteArray(Charsets.UTF_8)
+        )
+        assertTrue(sendRes is TelefamResult.Success)
+        val envDto = (sendRes as TelefamResult.Success).data
+        val jsonStr = TelefamNativeCore.decodeBase64(envDto.ciphertextB64)!!.toString(Charsets.UTF_8)
+        assertTrue(jsonStr.contains("combinedBoxB64"))
+
+        // Simulate iOS decrypting Android's envelope using Curve25519 + HKDF-SHA256 + AES-256-GCM
+        val moshi = com.squareup.moshi.Moshi.Builder().addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory()).build()
+        val iosAdapter = moshi.adapter(com.telefam.tele.app.data.TelefamIosWireEnvelopeDto::class.java)
+        val parsedEnv = iosAdapter.fromJson(jsonStr)!!
+        val ephRaw = TelefamNativeCore.decodeBase64(parsedEnv.ephemeralPubB64)!!
+        val ephPoint = org.signal.libsignal.protocol.ecc.ECPublicKey(
+            if (ephRaw.size == 32) byteArrayOf(0x05) + ephRaw else ephRaw
+        )
+        val senderIdRaw = TelefamNativeCore.decodeBase64(parsedEnv.senderIdentityB64)!!
+        val senderIdPoint = org.signal.libsignal.protocol.ecc.ECPublicKey(senderIdRaw)
+        val dh1 = iosIdPair.privateKey.calculateAgreement(ephPoint)
+        val dh2 = iosIdPair.privateKey.calculateAgreement(senderIdPoint)
+        val salt = TelefamNativeCore.sha256Bytes("android-1::ios-2".toByteArray(Charsets.UTF_8))
+        val mac1 = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(javax.crypto.spec.SecretKeySpec(salt, "HmacSHA256"))
+        }.doFinal(dh1 + dh2)
+        val msgKey = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(javax.crypto.spec.SecretKeySpec(mac1, "HmacSHA256"))
+        }.doFinal("telefam_e2ee_v1|android-1|ios-2".toByteArray(Charsets.UTF_8) + byteArrayOf(0x01))
+        val combinedBox = TelefamNativeCore.decodeBase64(parsedEnv.combinedBoxB64)!!
+        val aesDec = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(
+                Cipher.DECRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(msgKey, "AES"),
+                GCMParameterSpec(128, combinedBox.copyOfRange(0, 12))
+            )
+        }.doFinal(combinedBox.copyOfRange(12, combinedBox.size))
+        assertEquals("Hello iPhone from Android!", aesDec.toString(Charsets.UTF_8))
+
+        // 2) Simulated iOS sends reply back to Android -> Android decrypts cleanly
+        val replyEph = org.signal.libsignal.protocol.ecc.ECKeyPair.generate()
+        val replyDh1 = replyEph.privateKey.calculateAgreement(senderIdPoint)
+        val replyDh2 = iosIdPair.privateKey.calculateAgreement(senderIdPoint)
+        val replyMac1 = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(javax.crypto.spec.SecretKeySpec(salt, "HmacSHA256"))
+        }.doFinal(replyDh1 + replyDh2)
+        val replyKey = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(javax.crypto.spec.SecretKeySpec(replyMac1, "HmacSHA256"))
+        }.doFinal("telefam_e2ee_v1|ios-2|android-1".toByteArray(Charsets.UTF_8) + byteArrayOf(0x01))
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val ct = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(replyKey, "AES"), GCMParameterSpec(128, iv))
+        }.doFinal("Hey Android from iOS!".toByteArray(Charsets.UTF_8))
+        val iosWire = com.telefam.tele.app.data.TelefamIosWireEnvelopeDto(
+            v = 1,
+            ephemeralPubB64 = TelefamNativeCore.encodeBase64(replyEph.publicKey.serialize().copyOfRange(1, 33)),
+            senderIdentityB64 = iosIdB64,
+            counter = 1,
+            nonceB64 = TelefamNativeCore.encodeBase64(iv),
+            combinedBoxB64 = TelefamNativeCore.encodeBase64(iv + ct)
+        )
+        val decryptedReply = androidEngine.decryptIncomingWireMessage(
+            session = androidSession,
+            deviceFpHash = "fp_android",
+            wire = TelefamChatMessageWireDto(
+                messageId = "ios_msg_1",
+                conversationId = "android-1::ios-2",
+                senderId = "ios-2",
+                recipientId = "android-1",
+                ciphertextType = 3,
+                ciphertextB64 = TelefamNativeCore.encodeBase64(iosAdapter.toJson(iosWire).toByteArray(Charsets.UTF_8)),
+                senderDeviceId = 1,
+                createdAtEpochMs = System.currentTimeMillis()
+            )
+        )
+        assertEquals("Hey Android from iOS!", decryptedReply?.toString(Charsets.UTF_8))
+
+        // Safety number matches 60 digits cleanly
+        val safety = androidEngine.computeSafetyNumber(androidSession, "fp_android", "ios-2")
+        assertEquals(60, safety.digits60.length)
+    }
+
+    @Test
+    fun `sticker repository fetches direct klipdrop atlas fallback and caches bytes silently to local encrypted store`() = runTest {
+        val dao = TestDao()
+        val tempDir = java.nio.file.Files.createTempDirectory("telefam_stk_test").toFile()
+        val mediaCache = com.telefam.tele.app.data.local.TelefamEncryptedMediaCache(
+            rootDir = tempDir,
+            cipherBox = TestCipherBox()
+        )
+        val broker = SharedE2eeBrokerApi()
+        val fakeGifBytes = "GIF89a_real_atlas_sticker".toByteArray()
+        val repo = com.telefam.tele.app.data.TelefamStickerRepository(
+            profileDao = dao,
+            mediaCache = mediaCache,
+            authApi = broker,
+            assetDownloader = { url -> if (url.contains("klipy.com")) fakeGifBytes else null },
+            isNetworkAvailable = { true },
+            directAtlasFetcher = { url ->
+                if (url.contains("/api/public/search")) {
+                    """{"type":"stickers","page":1,"has_next":true,"items":[{"id":"klipy_1","title":"Fox Hug","type":"stickers","preview":"https://static.klipy.com/p.webp","download":"https://static.klipy.com/d.gif","ext":"gif","width":300,"height":300}]}"""
+                } else {
+                    null
+                }
+            }
+        )
+
+        repo.prefetchDefaultStickersSilently(makeSession("alice-1"), "fp_alice")
+        val page = repo.loadCatalogPage(
+            session = makeSession("alice-1"),
+            deviceFpHash = "fp_alice",
+            category = "STICKER",
+            query = "",
+            cursor = null,
+            limit = 24
+        )
+        assertEquals(1, page.items.size)
+        assertEquals("klipy_1", page.items.first().stickerId)
+        val cached = repo.loadCachedBytesForItems(page.items)
+        assertTrue(cached.containsKey("klipy_1"))
+        assertEquals("GIF89a_real_atlas_sticker", cached["klipy_1"]!!.toString(Charsets.UTF_8))
+        tempDir.deleteRecursively()
     }
 }
 

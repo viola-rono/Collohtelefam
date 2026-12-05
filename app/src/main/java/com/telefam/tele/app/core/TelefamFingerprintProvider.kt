@@ -22,7 +22,6 @@ class TelefamFingerprintProvider(private val context: Context) {
             append("|model=").append(Build.MODEL)
             append("|device=").append(Build.DEVICE)
             append("|hardware=").append(Build.HARDWARE)
-            append("|sdk=").append(Build.VERSION.SDK_INT)
             append("|pkg=").append(context.packageName)
         }
         return TelefamNativeCore.computeDeviceFingerprint(canonicalSignals, salt)

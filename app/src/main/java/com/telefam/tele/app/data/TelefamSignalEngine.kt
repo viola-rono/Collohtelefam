@@ -33,6 +33,11 @@ import org.signal.libsignal.protocol.state.SignedPreKeyRecord
 import org.signal.libsignal.protocol.util.KeyHelper
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 @JsonClass(generateAdapter = true)
 data class TelefamPersistedSignalStateDto(
@@ -50,7 +55,19 @@ data class TelefamPersistedSignalStateDto(
     val sessions: Map<String, String> = emptyMap(),
     val remoteIdentities: Map<String, String> = emptyMap(),
     val senderKeys: Map<String, String> = emptyMap(),
+    val iosPeerIdentityKeysB64: Map<String, String> = emptyMap(),
+    val iosPeerCounters: Map<String, Long> = emptyMap(),
     val publishedToServer: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamIosWireEnvelopeDto(
+    val v: Int = 1,
+    val ephemeralPubB64: String,
+    val senderIdentityB64: String,
+    val counter: Long,
+    val nonceB64: String,
+    val combinedBoxB64: String
 )
 
 @JsonClass(generateAdapter = true)
@@ -83,20 +100,24 @@ class TelefamSignalEngine(
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val stateAdapter = moshi.adapter(TelefamPersistedSignalStateDto::class.java)
     private val safetyAdapter = moshi.adapter(TelefamVerifiedSafetyRecordDto::class.java)
+    private val iosWireAdapter = moshi.adapter(TelefamIosWireEnvelopeDto::class.java)
     private val secureRandom = SecureRandom()
-    private val mutex = Mutex()
 
     suspend fun ensureInitializedAndBackedUp(
         session: TelefamAuthSessionResponseDto,
         deviceFpHash: String
-    ): Boolean = mutex.withLock {
+    ): Boolean = processSignalMutex.withLock {
         val store = loadOrProvisionStoreLocked(session, deviceFpHash)
         val state = store.exportDto()
-        if (!state.publishedToServer && isNetworkAvailable()) {
+        val needsServerVerify = !state.publishedToServer || !confirmedRegisteredUsers.contains(session.userId)
+        if (needsServerVerify && isNetworkAvailable()) {
             val uploaded = publishPublicKeysLocked(session, deviceFpHash, store)
             if (uploaded) {
-                store.markPublished()
-                persistStoreLocked(session.userId, store)
+                confirmedRegisteredUsers.add(session.userId)
+                if (!state.publishedToServer) {
+                    store.markPublished()
+                    persistStoreLocked(session.userId, store)
+                }
                 pushBackupLocked(session, deviceFpHash, store.exportDto())
             }
             uploaded
@@ -108,7 +129,7 @@ class TelefamSignalEngine(
     suspend fun backupStateToCloud(
         session: TelefamAuthSessionResponseDto,
         deviceFpHash: String
-    ): Boolean = mutex.withLock {
+    ): Boolean = processSignalMutex.withLock {
         val state = loadLocalStateLocked(session.userId) ?: return@withLock false
         if (!isNetworkAvailable()) return@withLock false
         pushBackupLocked(session, deviceFpHash, state)
@@ -119,9 +140,20 @@ class TelefamSignalEngine(
         deviceFpHash: String,
         peerUserId: String,
         plaintext: ByteArray
-    ): TelefamResult<TelefamSignalCiphertextEnvelope> = mutex.withLock {
+    ): TelefamResult<TelefamSignalCiphertextEnvelope> = processSignalMutex.withLock {
         val store = loadOrProvisionStoreLocked(session, deviceFpHash)
         val peerAddress = SignalProtocolAddress(peerUserId, 1)
+
+        if (store.isIosPeer(peerUserId)) {
+            return@withLock encryptForIosPeerLocked(
+                session = session,
+                deviceFpHash = deviceFpHash,
+                store = store,
+                peerUserId = peerUserId,
+                plaintext = plaintext,
+                isInitialSession = false
+            )
+        }
 
         if (!store.containsSession(peerAddress)) {
             if (!isNetworkAvailable()) {
@@ -137,6 +169,24 @@ class TelefamSignalEngine(
             when (bundleRes) {
                 is TelefamResult.Failure -> return@withLock bundleRes
                 is TelefamResult.Success -> {
+                    if (isIosCompatibleBundle(bundleRes.data)) {
+                        val idBytes = TelefamNativeCore.decodeBase64(bundleRes.data.identityKeyB64)
+                        val parsedId = idBytes?.let { runCatching { IdentityKey(it) }.getOrNull() }
+                        if (parsedId != null) {
+                            store.saveIdentity(peerAddress, parsedId)
+                        }
+                        store.setIosPeerIdentity(peerUserId, bundleRes.data.identityKeyB64)
+                        persistStoreLocked(session.userId, store)
+                        return@withLock encryptForIosPeerLocked(
+                            session = session,
+                            deviceFpHash = deviceFpHash,
+                            store = store,
+                            peerUserId = peerUserId,
+                            plaintext = plaintext,
+                            isInitialSession = true
+                        )
+                    }
+
                     val bundle = parsePreKeyBundle(bundleRes.data)
                         ?: return@withLock TelefamResult.Failure(
                             TelefamApiFailure.GenericError("An error has occurred. Please try again.")
@@ -176,10 +226,24 @@ class TelefamSignalEngine(
         session: TelefamAuthSessionResponseDto,
         deviceFpHash: String,
         wire: TelefamChatMessageWireDto
-    ): ByteArray? = mutex.withLock {
+    ): ByteArray? = processSignalMutex.withLock {
         val store = loadOrProvisionStoreLocked(session, deviceFpHash)
-        val senderAddress = SignalProtocolAddress(wire.senderId, wire.senderDeviceId.coerceAtLeast(1))
         val rawCipher = TelefamNativeCore.decodeBase64(wire.ciphertextB64) ?: return@withLock null
+
+        // Check cross-platform Curve25519+AES-GCM wire envelope from iOS/iPadOS/watchOS peers first
+        val maybeJson = runCatching { rawCipher.toString(Charsets.UTF_8).trim() }.getOrNull()
+        if (maybeJson != null && maybeJson.startsWith("{") && maybeJson.contains("combinedBoxB64")) {
+            val iosEnv = runCatching { iosWireAdapter.fromJson(maybeJson) }.getOrNull()
+            if (iosEnv != null) {
+                val plain = decryptIosWireEnvelopeLocked(session, store, wire, iosEnv)
+                if (plain != null) {
+                    persistStoreLocked(session.userId, store)
+                }
+                return@withLock plain
+            }
+        }
+
+        val senderAddress = SignalProtocolAddress(wire.senderId, wire.senderDeviceId.coerceAtLeast(1))
         val cipher = SessionCipher(store, senderAddress)
         val decrypted = runCatching {
             when (wire.ciphertextType) {
@@ -200,7 +264,7 @@ class TelefamSignalEngine(
         session: TelefamAuthSessionResponseDto,
         deviceFpHash: String,
         peerUserId: String
-    ): TelefamSafetyNumberSummary = mutex.withLock {
+    ): TelefamSafetyNumberSummary = processSignalMutex.withLock {
         val store = loadOrProvisionStoreLocked(session, deviceFpHash)
         val peerAddress = SignalProtocolAddress(peerUserId, 1)
         var peerIdentity = store.getIdentity(peerAddress)
@@ -214,11 +278,14 @@ class TelefamSignalEngine(
                 )
             )
             if (bundleRes is TelefamResult.Success) {
-                val idBytes = TelefamNativeCore.decodeBase64(bundleRes.data.identityKeyB64)
+                val idBytes = normalizeCurvePointBytes(TelefamNativeCore.decodeBase64(bundleRes.data.identityKeyB64))
                 if (idBytes != null) {
                     val parsedId = runCatching { IdentityKey(idBytes) }.getOrNull()
                     if (parsedId != null) {
                         store.saveIdentity(peerAddress, parsedId)
+                        if (isIosCompatibleBundle(bundleRes.data)) {
+                            store.setIosPeerIdentity(peerUserId, bundleRes.data.identityKeyB64)
+                        }
                         persistStoreLocked(session.userId, store)
                         peerIdentity = parsedId
                     }
@@ -261,7 +328,7 @@ class TelefamSignalEngine(
         peerUserId: String,
         digits60: String,
         verified: Boolean
-    ) = mutex.withLock {
+    ) = processSignalMutex.withLock {
         val record = TelefamVerifiedSafetyRecordDto(
             peerUserId = peerUserId,
             safetyDigits60 = digits60,
@@ -279,6 +346,163 @@ class TelefamSignalEngine(
         )
     }
 
+    private suspend fun encryptForIosPeerLocked(
+        session: TelefamAuthSessionResponseDto,
+        deviceFpHash: String,
+        store: InMemoryPersistedSignalStore,
+        peerUserId: String,
+        plaintext: ByteArray,
+        isInitialSession: Boolean
+    ): TelefamResult<TelefamSignalCiphertextEnvelope> {
+        val peerIdentityB64 = store.getIosPeerIdentity(peerUserId)
+            ?: return TelefamResult.Failure(TelefamApiFailure.GenericError("An error has occurred. Please try again."))
+        val peerAgreementPub = decodeCurvePublicKey(peerIdentityB64)
+            ?: return TelefamResult.Failure(TelefamApiFailure.GenericError("An error has occurred. Please try again."))
+
+        val encryptedEnv = runCatching {
+            val myIdPair = store.getIdentityKeyPair()
+            val ephemeralPair = ECKeyPair.generate()
+            val dhEphemeral = ephemeralPair.privateKey.calculateAgreement(peerAgreementPub)
+            val dhStatic = myIdPair.privateKey.calculateAgreement(peerAgreementPub)
+            val convSalt = TelefamNativeCore.sha256Bytes(canonicalPairString(session.userId, peerUserId).toByteArray(Charsets.UTF_8))
+            val msgKey = deriveIosCompatibleMessageKey(
+                dh1 = dhEphemeral,
+                dh2 = dhStatic,
+                salt = convSalt,
+                senderId = session.userId,
+                recipientId = peerUserId
+            )
+
+            val iv = ByteArray(12).also { secureRandom.nextBytes(it) }
+            val aes = Cipher.getInstance("AES/GCM/NoPadding")
+            aes.init(Cipher.ENCRYPT_MODE, SecretKeySpec(msgKey, "AES"), GCMParameterSpec(128, iv))
+            val ctWithTag = aes.doFinal(plaintext)
+            val combined = ByteArray(iv.size + ctWithTag.size).apply {
+                System.arraycopy(iv, 0, this, 0, iv.size)
+                System.arraycopy(ctWithTag, 0, this, iv.size, ctWithTag.size)
+            }
+            val nextCounter = store.nextIosCounter(peerUserId)
+            val ephSerialized = ephemeralPair.publicKey.serialize()
+            val ephRaw32 = if (ephSerialized.size == 33 && ephSerialized[0] == 0x05.toByte()) {
+                ephSerialized.copyOfRange(1, 33)
+            } else {
+                ephSerialized
+            }
+
+            TelefamIosWireEnvelopeDto(
+                v = 1,
+                ephemeralPubB64 = TelefamNativeCore.encodeBase64(ephRaw32),
+                senderIdentityB64 = TelefamNativeCore.encodeBase64(myIdPair.publicKey.serialize()),
+                counter = nextCounter,
+                nonceB64 = TelefamNativeCore.encodeBase64(iv),
+                combinedBoxB64 = TelefamNativeCore.encodeBase64(combined)
+            )
+        }.getOrNull()
+            ?: return TelefamResult.Failure(TelefamApiFailure.GenericError("An error has occurred. Please try again."))
+
+        persistStoreLocked(session.userId, store)
+        if (isNetworkAvailable()) {
+            runCatching { pushBackupLocked(session, deviceFpHash, store.exportDto()) }
+        }
+
+        val wireBytes = iosWireAdapter.toJson(encryptedEnv).toByteArray(Charsets.UTF_8)
+        return TelefamResult.Success(
+            TelefamSignalCiphertextEnvelope(
+                ciphertextType = if (isInitialSession) 3 else 2,
+                ciphertextB64 = TelefamNativeCore.encodeBase64(wireBytes),
+                senderDeviceId = store.localDeviceId
+            )
+        )
+    }
+
+    private fun decryptIosWireEnvelopeLocked(
+        session: TelefamAuthSessionResponseDto,
+        store: InMemoryPersistedSignalStore,
+        wire: TelefamChatMessageWireDto,
+        envelope: TelefamIosWireEnvelopeDto
+    ): ByteArray? {
+        val ephemeralPub = decodeCurvePublicKey(envelope.ephemeralPubB64) ?: return null
+        val senderIdentityPub = decodeCurvePublicKey(envelope.senderIdentityB64) ?: return null
+        val combined = TelefamNativeCore.decodeBase64(envelope.combinedBoxB64) ?: return null
+        if (combined.size < 28) return null
+
+        val plain = runCatching {
+            val myPriv = store.getIdentityKeyPair().privateKey
+            val dhEphemeral = myPriv.calculateAgreement(ephemeralPub)
+            val dhStatic = myPriv.calculateAgreement(senderIdentityPub)
+            val convSalt = TelefamNativeCore.sha256Bytes(
+                canonicalPairString(wire.senderId, wire.recipientId).toByteArray(Charsets.UTF_8)
+            )
+            val msgKey = deriveIosCompatibleMessageKey(
+                dh1 = dhEphemeral,
+                dh2 = dhStatic,
+                salt = convSalt,
+                senderId = wire.senderId,
+                recipientId = wire.recipientId
+            )
+            val iv = combined.copyOfRange(0, 12)
+            val ctWithTag = combined.copyOfRange(12, combined.size)
+            val aes = Cipher.getInstance("AES/GCM/NoPadding")
+            aes.init(Cipher.DECRYPT_MODE, SecretKeySpec(msgKey, "AES"), GCMParameterSpec(128, iv))
+            aes.doFinal(ctWithTag)
+        }.getOrNull() ?: return null
+
+        val peerAddress = SignalProtocolAddress(wire.senderId, wire.senderDeviceId.coerceAtLeast(1))
+        val idBytes = normalizeCurvePointBytes(TelefamNativeCore.decodeBase64(envelope.senderIdentityB64))
+        if (idBytes != null) {
+            runCatching { IdentityKey(idBytes) }.getOrNull()?.let { parsed ->
+                store.saveIdentity(peerAddress, parsed)
+            }
+        }
+        store.setIosPeerIdentity(wire.senderId, envelope.senderIdentityB64)
+        return plain
+    }
+
+    private fun isIosCompatibleBundle(bundle: TelefamE2eePreKeyBundleDto): Boolean {
+        val kyberBytes = TelefamNativeCore.decodeBase64(bundle.kyberPreKeyB64) ?: return true
+        return kyberBytes.size <= 100
+    }
+
+    private fun normalizeCurvePointBytes(raw: ByteArray?): ByteArray? {
+        if (raw == null) return null
+        return when {
+            raw.size == 32 -> byteArrayOf(0x05.toByte()) + raw
+            raw.size == 33 && raw[0] == 0x05.toByte() -> raw
+            else -> null
+        }
+    }
+
+    private fun decodeCurvePublicKey(b64: String): ECPublicKey? {
+        val normalized = normalizeCurvePointBytes(TelefamNativeCore.decodeBase64(b64)) ?: return null
+        return runCatching { ECPublicKey(normalized) }.getOrNull()
+    }
+
+    private fun canonicalPairString(a: String, b: String): String =
+        if (a <= b) "$a::$b" else "$b::$a"
+
+    private fun deriveIosCompatibleMessageKey(
+        dh1: ByteArray,
+        dh2: ByteArray,
+        salt: ByteArray,
+        senderId: String,
+        recipientId: String
+    ): ByteArray {
+        val ikm = ByteArray(dh1.size + dh2.size).apply {
+            System.arraycopy(dh1, 0, this, 0, dh1.size)
+            System.arraycopy(dh2, 0, this, dh1.size, dh2.size)
+        }
+        val actualSalt = if (salt.isEmpty()) ByteArray(32) else salt
+        val prk = hmacSha256(actualSalt, ikm)
+        val info = "telefam_e2ee_v1|$senderId|$recipientId".toByteArray(Charsets.UTF_8)
+        return hmacSha256(prk, info + byteArrayOf(0x01))
+    }
+
+    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(data)
+    }
+
     private suspend fun loadOrProvisionStoreLocked(
         session: TelefamAuthSessionResponseDto,
         deviceFpHash: String
@@ -294,6 +518,7 @@ class TelefamSignalEngine(
                 val restoredStore = InMemoryPersistedSignalStore.fromDto(restoredDto.copy(publishedToServer = false))
                 persistStoreLocked(session.userId, restoredStore)
                 if (publishPublicKeysLocked(session, deviceFpHash, restoredStore)) {
+                    confirmedRegisteredUsers.add(session.userId)
                     restoredStore.markPublished()
                     persistStoreLocked(session.userId, restoredStore)
                 }
@@ -306,6 +531,7 @@ class TelefamSignalEngine(
         persistStoreLocked(session.userId, freshStore)
         if (isNetworkAvailable()) {
             if (publishPublicKeysLocked(session, deviceFpHash, freshStore)) {
+                confirmedRegisteredUsers.add(session.userId)
                 freshStore.markPublished()
                 persistStoreLocked(session.userId, freshStore)
                 pushBackupLocked(session, deviceFpHash, freshStore.exportDto())
@@ -429,13 +655,15 @@ class TelefamSignalEngine(
 
     private fun parsePreKeyBundle(dto: TelefamE2eePreKeyBundleDto): PreKeyBundle? {
         return runCatching {
-            val identityBytes = TelefamNativeCore.decodeBase64(dto.identityKeyB64) ?: return null
-            val signedPreBytes = TelefamNativeCore.decodeBase64(dto.signedPreKeyB64) ?: return null
+            val identityBytes = normalizeCurvePointBytes(TelefamNativeCore.decodeBase64(dto.identityKeyB64)) ?: return null
+            val signedPreBytes = normalizeCurvePointBytes(TelefamNativeCore.decodeBase64(dto.signedPreKeyB64)) ?: return null
             val signedPreSig = TelefamNativeCore.decodeBase64(dto.signedPreKeySignatureB64) ?: return null
             val kyberPreBytes = TelefamNativeCore.decodeBase64(dto.kyberPreKeyB64) ?: return null
             val kyberPreSig = TelefamNativeCore.decodeBase64(dto.kyberPreKeySignatureB64) ?: return null
 
-            val oneTimeKey = dto.oneTimePreKeyB64?.let { TelefamNativeCore.decodeBase64(it) }?.let { ECPublicKey(it) }
+            val oneTimeKey = dto.oneTimePreKeyB64?.let {
+                normalizeCurvePointBytes(TelefamNativeCore.decodeBase64(it))
+            }?.let { ECPublicKey(it) }
             val oneTimeId = if (oneTimeKey != null && dto.oneTimePreKeyId != null) {
                 dto.oneTimePreKeyId
             } else {
@@ -483,6 +711,15 @@ class TelefamSignalEngine(
         }
         return sb.toString()
     }
+
+    companion object {
+        private val processSignalMutex = Mutex()
+        private val confirmedRegisteredUsers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        fun invalidateProcessSessionCacheForTests() {
+            confirmedRegisteredUsers.clear()
+        }
+    }
 }
 
 internal class InMemoryPersistedSignalStore(
@@ -498,11 +735,27 @@ internal class InMemoryPersistedSignalStore(
     private val sessions: MutableMap<String, SessionRecord>,
     private val remoteIdentities: MutableMap<String, IdentityKey>,
     private val senderKeys: MutableMap<String, SenderKeyRecord>,
+    private val iosPeerIdentityKeysB64: MutableMap<String, String>,
+    private val iosPeerCounters: MutableMap<String, Long>,
     private var publishedToServer: Boolean
 ) : SignalProtocolStore {
 
     fun markPublished() {
         publishedToServer = true
+    }
+
+    fun isIosPeer(peerUserId: String): Boolean = iosPeerIdentityKeysB64.containsKey(peerUserId)
+
+    fun getIosPeerIdentity(peerUserId: String): String? = iosPeerIdentityKeysB64[peerUserId]
+
+    fun setIosPeerIdentity(peerUserId: String, keyB64: String) {
+        iosPeerIdentityKeysB64[peerUserId] = keyB64
+    }
+
+    fun nextIosCounter(peerUserId: String): Long {
+        val next = (iosPeerCounters[peerUserId] ?: 0L) + 1L
+        iosPeerCounters[peerUserId] = next
+        return next
     }
 
     fun allPreKeys(): List<PreKeyRecord> = preKeys.values.toList()
@@ -526,6 +779,8 @@ internal class InMemoryPersistedSignalStore(
             sessions = sessions.mapValues { TelefamNativeCore.encodeBase64(it.value.serialize()) },
             remoteIdentities = remoteIdentities.mapValues { TelefamNativeCore.encodeBase64(it.value.serialize()) },
             senderKeys = senderKeys.mapValues { TelefamNativeCore.encodeBase64(it.value.serialize()) },
+            iosPeerIdentityKeysB64 = iosPeerIdentityKeysB64.toMap(),
+            iosPeerCounters = iosPeerCounters.toMap(),
             publishedToServer = publishedToServer
         )
     }
@@ -683,6 +938,8 @@ internal class InMemoryPersistedSignalStore(
                 sessions = mutableMapOf(),
                 remoteIdentities = mutableMapOf(),
                 senderKeys = mutableMapOf(),
+                iosPeerIdentityKeysB64 = mutableMapOf(),
+                iosPeerCounters = mutableMapOf(),
                 publishedToServer = false
             )
         }
@@ -748,6 +1005,8 @@ internal class InMemoryPersistedSignalStore(
                 sessions = sessions,
                 remoteIdentities = identities,
                 senderKeys = senderKeys,
+                iosPeerIdentityKeysB64 = dto.iosPeerIdentityKeysB64.toMutableMap(),
+                iosPeerCounters = dto.iosPeerCounters.toMutableMap(),
                 publishedToServer = dto.publishedToServer
             )
         }
