@@ -118,6 +118,21 @@ private struct PhoneEntryCardBody: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let notice = viewModel.profileMessage, !notice.isEmpty {
+                Text(notice)
+                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(palette.homeIconBadgeBg)
+                    )
+                    .padding(.bottom, 12)
+            }
+
             Text(TelefamL10n.string("telefam_phone_heading"))
                 .font(.system(size: 21, weight: .bold, design: .rounded))
                 .foregroundStyle(palette.headingCrimson)
@@ -218,8 +233,86 @@ private struct PhoneEntryCardBody: View {
                 palette: palette,
                 action: { viewModel.continueWithApple() }
             )
+
+            if !viewModel.savedAccounts.isEmpty {
+                Spacer().frame(height: 18)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(TelefamL10n.string("telefam_accounts_saved_title"))
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.homeMutedText)
+
+                    ForEach(viewModel.savedAccounts) { account in
+                        Button {
+                            viewModel.requestSwitchAccount(account)
+                        } label: {
+                            HStack(spacing: 10) {
+                                TelefamContactAvatarView(
+                                    avatarData: account.avatarMediaId.flatMap { viewModel.contactMediaDataById[$0] },
+                                    displayName: account.displayName,
+                                    palette: palette,
+                                    size: 36
+                                )
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(account.displayName)
+                                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(1)
+                                    Text("@\(account.username)")
+                                        .font(.system(size: 11.5, weight: .regular, design: .rounded))
+                                        .foregroundStyle(palette.homeMutedText)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Text(TelefamL10n.string("telefam_accounts_switch"))
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(palette.headingCrimson)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.inputSurface))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.dividerColor, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if viewModel.isAddingAccountFlow {
+                    Button {
+                        viewModel.cancelAddAccountFlow()
+                    } label: {
+                        Text(TelefamL10n.string("telefam_cancel"))
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(palette.headingCrimson)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 6)
+                }
+            }
         }
         .padding(.top, 8)
+        .alert(
+            TelefamL10n.string("telefam_accounts_logout_preview_title"),
+            isPresented: Binding(
+                get: { viewModel.switchAccountPreviewTarget != nil },
+                set: { if !$0 { viewModel.dismissSwitchAccountPreview() } }
+            )
+        ) {
+            Button(TelefamL10n.string("telefam_cancel"), role: .cancel) {
+                viewModel.dismissSwitchAccountPreview()
+            }
+            Button(TelefamL10n.string("telefam_accounts_continue_logout"), role: .destructive) {
+                viewModel.confirmSwitchAccount()
+            }
+        } message: {
+            Text(
+                String(
+                    format: TelefamL10n.string("telefam_accounts_logout_preview_switch_body"),
+                    viewModel.switchAccountPreviewTarget?.displayName ?? ""
+                )
+            )
+        }
     }
 }
 

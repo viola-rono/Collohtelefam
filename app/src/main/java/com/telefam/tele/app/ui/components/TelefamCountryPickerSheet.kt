@@ -13,10 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -88,7 +84,7 @@ fun TelefamCountryPickerSheet(
                     modifier = Modifier.testTag("close_country_picker_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = TelefamLucideIcons.X,
                         contentDescription = stringResource(R.string.telefam_close),
                         tint = colors.textSecondary
                     )
@@ -112,7 +108,7 @@ fun TelefamCountryPickerSheet(
                 },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
+                        imageVector = TelefamLucideIcons.Search,
                         contentDescription = null,
                         tint = colors.inputGreenBorder
                     )
@@ -121,7 +117,7 @@ fun TelefamCountryPickerSheet(
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
+                                imageVector = TelefamLucideIcons.X,
                                 contentDescription = stringResource(R.string.telefam_close),
                                 tint = colors.textHint
                             )
@@ -243,7 +239,7 @@ fun TelefamCountryPickerSheet(
                             if (isSelected) {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
+                                    imageVector = TelefamLucideIcons.Check,
                                     contentDescription = null,
                                     tint = colors.inputGreenBorder
                                 )

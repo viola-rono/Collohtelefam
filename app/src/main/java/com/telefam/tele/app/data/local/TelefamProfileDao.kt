@@ -156,4 +156,22 @@ interface TelefamProfileDao {
 
     @Query("DELETE FROM telefam_verified_safety WHERE ownerUserId = :ownerUserId")
     suspend fun deleteVerifiedSafetyForUser(ownerUserId: String)
+
+    @Query("SELECT * FROM telefam_problem_tickets WHERE ownerUserId = :ownerUserId ORDER BY createdAtMs DESC")
+    fun observeTickets(ownerUserId: String): Flow<List<TelefamProblemTicketEntity>>
+
+    @Query("SELECT * FROM telefam_problem_tickets WHERE ownerUserId = :ownerUserId ORDER BY createdAtMs DESC")
+    suspend fun getTicketsOnce(ownerUserId: String): List<TelefamProblemTicketEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTicket(entity: TelefamProblemTicketEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTickets(entities: List<TelefamProblemTicketEntity>)
+
+    @Query("DELETE FROM telefam_problem_tickets WHERE ownerUserId = :ownerUserId AND ticketId = :ticketId")
+    suspend fun deleteTicket(ownerUserId: String, ticketId: String)
+
+    @Query("DELETE FROM telefam_problem_tickets WHERE ownerUserId = :ownerUserId")
+    suspend fun deleteTicketsForUser(ownerUserId: String)
 }

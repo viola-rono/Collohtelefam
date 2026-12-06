@@ -105,6 +105,7 @@ public struct TelefamAuthSessionResponseDto: Codable, Sendable {
     public let expiresAtEpochMs: Int64
     public let refreshExpiresAtEpochMs: Int64
     public let profile: TelefamUserProfileDto?
+    public let recoveredFromDeletion: Bool
 
     public init(
         userId: String,
@@ -114,7 +115,8 @@ public struct TelefamAuthSessionResponseDto: Codable, Sendable {
         displayIdentifier: String,
         expiresAtEpochMs: Int64,
         refreshExpiresAtEpochMs: Int64 = 0,
-        profile: TelefamUserProfileDto? = nil
+        profile: TelefamUserProfileDto? = nil,
+        recoveredFromDeletion: Bool = false
     ) {
         self.userId = userId
         self.sessionToken = sessionToken
@@ -124,6 +126,66 @@ public struct TelefamAuthSessionResponseDto: Codable, Sendable {
         self.expiresAtEpochMs = expiresAtEpochMs
         self.refreshExpiresAtEpochMs = refreshExpiresAtEpochMs
         self.profile = profile
+        self.recoveredFromDeletion = recoveredFromDeletion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userId = try c.decode(String.self, forKey: .userId)
+        sessionToken = try c.decode(String.self, forKey: .sessionToken)
+        refreshToken = try c.decodeIfPresent(String.self, forKey: .refreshToken) ?? ""
+        authMethod = try c.decode(String.self, forKey: .authMethod)
+        displayIdentifier = try c.decode(String.self, forKey: .displayIdentifier)
+        expiresAtEpochMs = try c.decode(Int64.self, forKey: .expiresAtEpochMs)
+        refreshExpiresAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .refreshExpiresAtEpochMs) ?? 0
+        profile = try c.decodeIfPresent(TelefamUserProfileDto.self, forKey: .profile)
+        recoveredFromDeletion = try c.decodeIfPresent(Bool.self, forKey: .recoveredFromDeletion) ?? false
+    }
+}
+
+public struct TelefamSavedAccountSummaryDto: Codable, Sendable, Equatable, Identifiable {
+    public let userId: String
+    public var displayName: String
+    public var username: String
+    public let displayIdentifier: String
+    public let authMethod: String
+    public var avatarMediaId: String?
+    public var lastActiveEpochMs: Int64
+
+    public var id: String { userId }
+
+    public init(
+        userId: String,
+        displayName: String,
+        username: String,
+        displayIdentifier: String,
+        authMethod: String,
+        avatarMediaId: String? = nil,
+        lastActiveEpochMs: Int64 = 0
+    ) {
+        self.userId = userId
+        self.displayName = displayName
+        self.username = username
+        self.displayIdentifier = displayIdentifier
+        self.authMethod = authMethod
+        self.avatarMediaId = avatarMediaId
+        self.lastActiveEpochMs = lastActiveEpochMs
+    }
+}
+
+public struct TelefamMultiAccountVaultDto: Codable, Sendable {
+    public var activeUserId: String?
+    public var sessionsByUserId: [String: TelefamAuthSessionResponseDto]
+    public var lastActiveByUserId: [String: Int64]
+
+    public init(
+        activeUserId: String? = nil,
+        sessionsByUserId: [String: TelefamAuthSessionResponseDto] = [:],
+        lastActiveByUserId: [String: Int64] = [:]
+    ) {
+        self.activeUserId = activeUserId
+        self.sessionsByUserId = sessionsByUserId
+        self.lastActiveByUserId = lastActiveByUserId
     }
 }
 
@@ -366,6 +428,13 @@ public struct TelefamPrivacySettingsDto: Codable, Sendable, Equatable {
     public var saveMedia: String
     public var messageRequest: Bool
     public var allowCalls: String
+    public var privateAccount: Bool
+    public var activityStatus: Bool
+    public var whoCanSeeVideos: String
+    public var whoCanSeeLikes: String
+    public var whoCanComment: String
+    public var whoCanSeeFollowing: String
+    public var whoCanMention: String
     public var settingsVersion: Int64
     public var updatedAtEpochMs: Int64
 
@@ -379,6 +448,13 @@ public struct TelefamPrivacySettingsDto: Codable, Sendable, Equatable {
         saveMedia: String = "ANYONE",
         messageRequest: Bool = true,
         allowCalls: String = "ANYONE",
+        privateAccount: Bool = false,
+        activityStatus: Bool = true,
+        whoCanSeeVideos: String = "ANYONE",
+        whoCanSeeLikes: String = "ANYONE",
+        whoCanComment: String = "ANYONE",
+        whoCanSeeFollowing: String = "ANYONE",
+        whoCanMention: String = "ANYONE",
         settingsVersion: Int64 = 1,
         updatedAtEpochMs: Int64 = 0
     ) {
@@ -391,8 +467,37 @@ public struct TelefamPrivacySettingsDto: Codable, Sendable, Equatable {
         self.saveMedia = saveMedia
         self.messageRequest = messageRequest
         self.allowCalls = allowCalls
+        self.privateAccount = privateAccount
+        self.activityStatus = activityStatus
+        self.whoCanSeeVideos = whoCanSeeVideos
+        self.whoCanSeeLikes = whoCanSeeLikes
+        self.whoCanComment = whoCanComment
+        self.whoCanSeeFollowing = whoCanSeeFollowing
+        self.whoCanMention = whoCanMention
         self.settingsVersion = settingsVersion
         self.updatedAtEpochMs = updatedAtEpochMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        whoCanScreenshot = try c.decodeIfPresent(String.self, forKey: .whoCanScreenshot) ?? "ANYONE"
+        onlineIndicators = try c.decodeIfPresent(String.self, forKey: .onlineIndicators) ?? "ANYONE"
+        typingIndicators = try c.decodeIfPresent(String.self, forKey: .typingIndicators) ?? "ANYONE"
+        readReceipt = try c.decodeIfPresent(Bool.self, forKey: .readReceipt) ?? true
+        forwardMessage = try c.decodeIfPresent(String.self, forKey: .forwardMessage) ?? "ANYONE"
+        copyMessage = try c.decodeIfPresent(String.self, forKey: .copyMessage) ?? "ANYONE"
+        saveMedia = try c.decodeIfPresent(String.self, forKey: .saveMedia) ?? "ANYONE"
+        messageRequest = try c.decodeIfPresent(Bool.self, forKey: .messageRequest) ?? true
+        allowCalls = try c.decodeIfPresent(String.self, forKey: .allowCalls) ?? "ANYONE"
+        privateAccount = try c.decodeIfPresent(Bool.self, forKey: .privateAccount) ?? false
+        activityStatus = try c.decodeIfPresent(Bool.self, forKey: .activityStatus) ?? true
+        whoCanSeeVideos = try c.decodeIfPresent(String.self, forKey: .whoCanSeeVideos) ?? "ANYONE"
+        whoCanSeeLikes = try c.decodeIfPresent(String.self, forKey: .whoCanSeeLikes) ?? "ANYONE"
+        whoCanComment = try c.decodeIfPresent(String.self, forKey: .whoCanComment) ?? "ANYONE"
+        whoCanSeeFollowing = try c.decodeIfPresent(String.self, forKey: .whoCanSeeFollowing) ?? "ANYONE"
+        whoCanMention = try c.decodeIfPresent(String.self, forKey: .whoCanMention) ?? "ANYONE"
+        settingsVersion = try c.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 1
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
     }
 }
 
@@ -415,16 +520,260 @@ public struct TelefamAppearanceSettingsDto: Codable, Sendable, Equatable {
     }
 }
 
+public struct TelefamNotificationSettingsDto: Codable, Sendable, Equatable {
+    public var pushEnabled: Bool
+    public var messagePreviews: Bool
+    public var emailEnabled: Bool
+    public var smsEnabled: Bool
+    public var activityAlerts: Bool
+    public var soundEnabled: Bool
+    public var settingsVersion: Int64
+    public var updatedAtEpochMs: Int64
+
+    public init(
+        pushEnabled: Bool = true,
+        messagePreviews: Bool = true,
+        emailEnabled: Bool = false,
+        smsEnabled: Bool = false,
+        activityAlerts: Bool = true,
+        soundEnabled: Bool = true,
+        settingsVersion: Int64 = 1,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.pushEnabled = pushEnabled
+        self.messagePreviews = messagePreviews
+        self.emailEnabled = emailEnabled
+        self.smsEnabled = smsEnabled
+        self.activityAlerts = activityAlerts
+        self.soundEnabled = soundEnabled
+        self.settingsVersion = settingsVersion
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+}
+
+public struct TelefamUpdateNotificationsRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let pushEnabled: Bool
+    public let messagePreviews: Bool
+    public let emailEnabled: Bool
+    public let smsEnabled: Bool
+    public let activityAlerts: Bool
+    public let soundEnabled: Bool
+}
+
+public struct TelefamContentPreferencesDto: Codable, Sendable, Equatable {
+    public var suggestedContent: Bool
+    public var preferredLanguage: String
+    public var videoQuality: String
+    public var autoplayMedia: Bool
+    public var dataSaver: Bool
+    public var prefsVersion: Int64
+    public var updatedAtEpochMs: Int64
+
+    public init(
+        suggestedContent: Bool = true,
+        preferredLanguage: String = "en",
+        videoQuality: String = "AUTO",
+        autoplayMedia: Bool = true,
+        dataSaver: Bool = false,
+        prefsVersion: Int64 = 1,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.suggestedContent = suggestedContent
+        self.preferredLanguage = preferredLanguage
+        self.videoQuality = videoQuality
+        self.autoplayMedia = autoplayMedia
+        self.dataSaver = dataSaver
+        self.prefsVersion = prefsVersion
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+}
+
+public struct TelefamUpdateContentPrefsRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let suggestedContent: Bool
+    public let preferredLanguage: String
+    public let videoQuality: String
+    public let autoplayMedia: Bool
+    public let dataSaver: Bool
+}
+
+public struct TelefamPolicyStatusDto: Codable, Sendable, Equatable {
+    public var tosVersion: String
+    public var privacyVersion: String
+    public var guidelinesVersion: String
+    public var agreed: Bool
+    public var agreedAtEpochMs: Int64?
+
+    public init(
+        tosVersion: String = "2026.1",
+        privacyVersion: String = "2026.1",
+        guidelinesVersion: String = "2026.1",
+        agreed: Bool = false,
+        agreedAtEpochMs: Int64? = nil
+    ) {
+        self.tosVersion = tosVersion
+        self.privacyVersion = privacyVersion
+        self.guidelinesVersion = guidelinesVersion
+        self.agreed = agreed
+        self.agreedAtEpochMs = agreedAtEpochMs
+    }
+}
+
+public struct TelefamAgreePoliciesRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let tosVersion: String
+    public let privacyVersion: String
+    public let guidelinesVersion: String
+}
+
+public struct TelefamBlockedUsersResponseDto: Codable, Sendable {
+    public let items: [TelefamContactSummaryDto]
+    public let totalCount: Int
+}
+
+public struct TelefamProblemTicketDto: Codable, Sendable, Equatable, Identifiable {
+    public let ticketId: String
+    public let category: String
+    public let subject: String
+    public let description: String
+    public let status: String
+    public let createdAtEpochMs: Int64
+    public let updatedAtEpochMs: Int64
+
+    public var id: String { ticketId }
+
+    public init(
+        ticketId: String,
+        category: String,
+        subject: String,
+        description: String,
+        status: String = "OPEN",
+        createdAtEpochMs: Int64,
+        updatedAtEpochMs: Int64
+    ) {
+        self.ticketId = ticketId
+        self.category = category
+        self.subject = subject
+        self.description = description
+        self.status = status
+        self.createdAtEpochMs = createdAtEpochMs
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+}
+
+public struct TelefamSubmitProblemTicketRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let category: String
+    public let subject: String
+    public let description: String
+}
+
+public struct TelefamListProblemTicketsResponseDto: Codable, Sendable {
+    public let items: [TelefamProblemTicketDto]
+}
+
+public struct TelefamPhoneVerifySendRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let phoneE164: String
+    public let countryIso: String
+}
+
+public struct TelefamPhoneVerifyConfirmRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let challengeId: String
+    public let phoneE164: String
+    public let otpCode: String
+}
+
+public struct TelefamAccountDataExportDto: Codable, Sendable {
+    public let exportedAtEpochMs: Int64
+    public let authMethod: String
+    public let displayIdentifier: String
+    public let profile: TelefamUserProfileDto
+    public let privacy: TelefamPrivacySettingsDto
+    public let notifications: TelefamNotificationSettingsDto
+    public let contentPreferences: TelefamContentPreferencesDto
+    public let appearance: TelefamAppearanceSettingsDto
+    public let policyStatus: TelefamPolicyStatusDto
+    public let blockedUsersCount: Int
+    public let conversationsCount: Int
+    public let tickets: [TelefamProblemTicketDto]
+}
+
+public struct TelefamDeleteOtpSendRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+}
+
+public struct TelefamDeleteAccountConfirmRequestDto: Codable, Sendable {
+    public let sessionToken: String
+    public let deviceFingerprintHash: String
+    public let verificationMethod: String
+    public let googleIdToken: String?
+    public let appleIdentityToken: String?
+    public let challengeId: String?
+    public let otpCode: String?
+
+    public init(
+        sessionToken: String,
+        deviceFingerprintHash: String,
+        verificationMethod: String,
+        googleIdToken: String? = nil,
+        appleIdentityToken: String? = nil,
+        challengeId: String? = nil,
+        otpCode: String? = nil
+    ) {
+        self.sessionToken = sessionToken
+        self.deviceFingerprintHash = deviceFingerprintHash
+        self.verificationMethod = verificationMethod
+        self.googleIdToken = googleIdToken
+        self.appleIdentityToken = appleIdentityToken
+        self.challengeId = challengeId
+        self.otpCode = otpCode
+    }
+}
+
+public struct TelefamDeleteAccountResponseDto: Codable, Sendable {
+    public let status: String
+    public let scheduledPurgeAtEpochMs: Int64
+    public let recoveryWindowDays: Int
+}
+
 public struct TelefamCachedSettingsBundleDto: Codable, Sendable, Equatable {
     public var privacy: TelefamPrivacySettingsDto
     public var appearance: TelefamAppearanceSettingsDto
+    public var notifications: TelefamNotificationSettingsDto
+    public var contentPreferences: TelefamContentPreferencesDto
+    public var policyStatus: TelefamPolicyStatusDto
 
     public init(
         privacy: TelefamPrivacySettingsDto = TelefamPrivacySettingsDto(),
-        appearance: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto()
+        appearance: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto(),
+        notifications: TelefamNotificationSettingsDto = TelefamNotificationSettingsDto(),
+        contentPreferences: TelefamContentPreferencesDto = TelefamContentPreferencesDto(),
+        policyStatus: TelefamPolicyStatusDto = TelefamPolicyStatusDto()
     ) {
         self.privacy = privacy
         self.appearance = appearance
+        self.notifications = notifications
+        self.contentPreferences = contentPreferences
+        self.policyStatus = policyStatus
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        privacy = try c.decodeIfPresent(TelefamPrivacySettingsDto.self, forKey: .privacy) ?? TelefamPrivacySettingsDto()
+        appearance = try c.decodeIfPresent(TelefamAppearanceSettingsDto.self, forKey: .appearance) ?? TelefamAppearanceSettingsDto()
+        notifications = try c.decodeIfPresent(TelefamNotificationSettingsDto.self, forKey: .notifications) ?? TelefamNotificationSettingsDto()
+        contentPreferences = try c.decodeIfPresent(TelefamContentPreferencesDto.self, forKey: .contentPreferences) ?? TelefamContentPreferencesDto()
+        policyStatus = try c.decodeIfPresent(TelefamPolicyStatusDto.self, forKey: .policyStatus) ?? TelefamPolicyStatusDto()
     }
 }
 
@@ -445,6 +794,53 @@ public struct TelefamUpdatePrivacyRequestDto: Codable, Sendable {
     public let saveMedia: String
     public let messageRequest: Bool
     public let allowCalls: String
+    public let privateAccount: Bool
+    public let activityStatus: Bool
+    public let whoCanSeeVideos: String
+    public let whoCanSeeLikes: String
+    public let whoCanComment: String
+    public let whoCanSeeFollowing: String
+    public let whoCanMention: String
+
+    public init(
+        sessionToken: String,
+        deviceFingerprintHash: String,
+        whoCanScreenshot: String,
+        onlineIndicators: String,
+        typingIndicators: String,
+        readReceipt: Bool,
+        forwardMessage: String,
+        copyMessage: String,
+        saveMedia: String,
+        messageRequest: Bool,
+        allowCalls: String,
+        privateAccount: Bool = false,
+        activityStatus: Bool = true,
+        whoCanSeeVideos: String = "ANYONE",
+        whoCanSeeLikes: String = "ANYONE",
+        whoCanComment: String = "ANYONE",
+        whoCanSeeFollowing: String = "ANYONE",
+        whoCanMention: String = "ANYONE"
+    ) {
+        self.sessionToken = sessionToken
+        self.deviceFingerprintHash = deviceFingerprintHash
+        self.whoCanScreenshot = whoCanScreenshot
+        self.onlineIndicators = onlineIndicators
+        self.typingIndicators = typingIndicators
+        self.readReceipt = readReceipt
+        self.forwardMessage = forwardMessage
+        self.copyMessage = copyMessage
+        self.saveMedia = saveMedia
+        self.messageRequest = messageRequest
+        self.allowCalls = allowCalls
+        self.privateAccount = privateAccount
+        self.activityStatus = activityStatus
+        self.whoCanSeeVideos = whoCanSeeVideos
+        self.whoCanSeeLikes = whoCanSeeLikes
+        self.whoCanComment = whoCanComment
+        self.whoCanSeeFollowing = whoCanSeeFollowing
+        self.whoCanMention = whoCanMention
+    }
 }
 
 public struct TelefamUpdateAppearanceRequestDto: Codable, Sendable {
@@ -1021,6 +1417,20 @@ public protocol TelefamAuthApi: Sendable {
     func updatePrivacySettings(_ request: TelefamUpdatePrivacyRequestDto) async -> Result<TelefamPrivacySettingsDto, TelefamApiFailure>
     func fetchAppearanceSettings(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamAppearanceSettingsDto, TelefamApiFailure>
     func updateAppearanceSettings(_ request: TelefamUpdateAppearanceRequestDto) async -> Result<TelefamAppearanceSettingsDto, TelefamApiFailure>
+    func fetchNotificationSettings(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamNotificationSettingsDto, TelefamApiFailure>
+    func updateNotificationSettings(_ request: TelefamUpdateNotificationsRequestDto) async -> Result<TelefamNotificationSettingsDto, TelefamApiFailure>
+    func fetchContentPreferences(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamContentPreferencesDto, TelefamApiFailure>
+    func updateContentPreferences(_ request: TelefamUpdateContentPrefsRequestDto) async -> Result<TelefamContentPreferencesDto, TelefamApiFailure>
+    func fetchPolicyStatus(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamPolicyStatusDto, TelefamApiFailure>
+    func agreePolicies(_ request: TelefamAgreePoliciesRequestDto) async -> Result<TelefamPolicyStatusDto, TelefamApiFailure>
+    func listBlockedUsers(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamBlockedUsersResponseDto, TelefamApiFailure>
+    func submitProblemTicket(_ request: TelefamSubmitProblemTicketRequestDto) async -> Result<TelefamProblemTicketDto, TelefamApiFailure>
+    func listProblemTickets(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamListProblemTicketsResponseDto, TelefamApiFailure>
+    func sendPhoneVerifyOtp(_ request: TelefamPhoneVerifySendRequestDto) async -> Result<TelefamSendOtpResponseDto, TelefamApiFailure>
+    func confirmPhoneVerifyOtp(_ request: TelefamPhoneVerifyConfirmRequestDto) async -> Result<TelefamUserProfileDto, TelefamApiFailure>
+    func exportAccountData(_ request: TelefamGetSettingsRequestDto) async -> Result<TelefamAccountDataExportDto, TelefamApiFailure>
+    func sendDeleteAccountOtp(_ request: TelefamDeleteOtpSendRequestDto) async -> Result<TelefamSendOtpResponseDto, TelefamApiFailure>
+    func confirmDeleteAccount(_ request: TelefamDeleteAccountConfirmRequestDto) async -> Result<TelefamDeleteAccountResponseDto, TelefamApiFailure>
     func registerE2eeKeys(_ request: TelefamRegisterE2eeKeysRequestDto) async -> Result<TelefamRegisterE2eeKeysResponseDto, TelefamApiFailure>
     func fetchE2eeBundle(_ request: TelefamFetchE2eeBundleRequestDto) async -> Result<TelefamE2eePreKeyBundleDto, TelefamApiFailure>
     func saveE2eeBackup(_ request: TelefamSaveE2eeBackupRequestDto) async -> Result<TelefamE2eeBackupDto, TelefamApiFailure>
@@ -1313,6 +1723,146 @@ public final class TelefamEncryptedApiClient: TelefamAuthApi {
         )
     }
 
+    public func fetchNotificationSettings(
+        _ request: TelefamGetSettingsRequestDto
+    ) async -> Result<TelefamNotificationSettingsDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/settings/notifications/get",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func updateNotificationSettings(
+        _ request: TelefamUpdateNotificationsRequestDto
+    ) async -> Result<TelefamNotificationSettingsDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/settings/notifications/update",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func fetchContentPreferences(
+        _ request: TelefamGetSettingsRequestDto
+    ) async -> Result<TelefamContentPreferencesDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/settings/content/get",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func updateContentPreferences(
+        _ request: TelefamUpdateContentPrefsRequestDto
+    ) async -> Result<TelefamContentPreferencesDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/settings/content/update",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func fetchPolicyStatus(
+        _ request: TelefamGetSettingsRequestDto
+    ) async -> Result<TelefamPolicyStatusDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/settings/policies/get",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func agreePolicies(
+        _ request: TelefamAgreePoliciesRequestDto
+    ) async -> Result<TelefamPolicyStatusDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/settings/policies/agree",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func listBlockedUsers(
+        _ request: TelefamGetSettingsRequestDto
+    ) async -> Result<TelefamBlockedUsersResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/contacts/blocked/list",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func submitProblemTicket(
+        _ request: TelefamSubmitProblemTicketRequestDto
+    ) async -> Result<TelefamProblemTicketDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/tickets/submit",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func listProblemTickets(
+        _ request: TelefamGetSettingsRequestDto
+    ) async -> Result<TelefamListProblemTicketsResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/tickets/list",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func sendPhoneVerifyOtp(
+        _ request: TelefamPhoneVerifySendRequestDto
+    ) async -> Result<TelefamSendOtpResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/account/phone/verify/send",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func confirmPhoneVerifyOtp(
+        _ request: TelefamPhoneVerifyConfirmRequestDto
+    ) async -> Result<TelefamUserProfileDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/account/phone/verify/confirm",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func exportAccountData(
+        _ request: TelefamGetSettingsRequestDto
+    ) async -> Result<TelefamAccountDataExportDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/account/data/export",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func sendDeleteAccountOtp(
+        _ request: TelefamDeleteOtpSendRequestDto
+    ) async -> Result<TelefamSendOtpResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/account/delete/otp/send",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
+    public func confirmDeleteAccount(
+        _ request: TelefamDeleteAccountConfirmRequestDto
+    ) async -> Result<TelefamDeleteAccountResponseDto, TelefamApiFailure> {
+        await executeEncryptedPost(
+            route: "/api/v1/account/delete/confirm",
+            payload: request,
+            deviceFpHash: request.deviceFingerprintHash
+        )
+    }
+
     public func registerE2eeKeys(
         _ request: TelefamRegisterE2eeKeysRequestDto
     ) async -> Result<TelefamRegisterE2eeKeysResponseDto, TelefamApiFailure> {
@@ -1508,15 +2058,25 @@ public final class TelefamEncryptedApiClient: TelefamAuthApi {
                 return .failure(.genericError(message: TelefamErrorMapper.genericErrorMessage))
             }
             if !(200...299).contains(http.statusCode) {
-                if let errDto = try? decoder.decode(TelefamServerErrorDto.self, from: data),
-                   errDto.code == "COOLDOWN_ACTIVE",
-                   let rem = errDto.cooldownRemainingSeconds {
-                    return .failure(.cooldownActive(
-                        remainingSeconds: rem,
-                        nextCooldownSeconds: errDto.nextCooldownSeconds ?? 60,
-                        attemptCount: errDto.sendAttemptCount ?? 1,
-                        message: TelefamErrorMapper.genericErrorMessage
-                    ))
+                if let errDto = try? decoder.decode(TelefamServerErrorDto.self, from: data) {
+                    if errDto.code == "COOLDOWN_ACTIVE",
+                       let rem = errDto.cooldownRemainingSeconds {
+                        return .failure(.cooldownActive(
+                            remainingSeconds: rem,
+                            nextCooldownSeconds: errDto.nextCooldownSeconds ?? 60,
+                            attemptCount: errDto.sendAttemptCount ?? 1,
+                            message: TelefamErrorMapper.genericErrorMessage
+                        ))
+                    }
+                    if errDto.code == "PHONE_VERIFICATION_REQUIRED" ||
+                        errDto.code == "OWNERSHIP_VERIFICATION_FAILED" ||
+                        errDto.code == "ACCOUNT_PURGED" {
+                        let cleanMsg = errDto.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return .failure(.serverCode(
+                            code: errDto.code,
+                            message: cleanMsg.isEmpty ? TelefamErrorMapper.genericErrorMessage : cleanMsg
+                        ))
+                    }
                 }
                 if http.statusCode == 401 {
                     return .failure(.unauthorized(message: TelefamErrorMapper.genericErrorMessage))

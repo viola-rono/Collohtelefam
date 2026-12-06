@@ -67,6 +67,19 @@ public enum TelefamLucideIconKind: Sendable {
     case reply
     case info
     case imageIcon
+    case chevronRight
+    case trash2
+    case heart
+    case circleHelp
+    case qrCode
+    case keyRound
+    case slidersHorizontal
+    case userMinus
+    case arrowRightLeft
+    case globe
+    case eye
+    case eyeOff
+    case fileCheck2
 }
 
 public struct TelefamAppleMarkView: View {
@@ -989,6 +1002,178 @@ public struct TelefamLucideIconView: View {
                 p.move(to: pt(21, 15))
                 p.addLine(to: pt(16, 10))
                 p.addLine(to: pt(5, 21))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .chevronRight:
+                var p = Path()
+                p.move(to: pt(9, 18))
+                p.addLine(to: pt(15, 12))
+                p.addLine(to: pt(9, 6))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .trash2:
+                var p = Path()
+                p.move(to: pt(3, 6))
+                p.addLine(to: pt(21, 6))
+                p.move(to: pt(8, 6))
+                p.addLine(to: pt(8, 4))
+                p.addCurve(to: pt(10, 2), control1: pt(8, 2.9), control2: pt(8.9, 2))
+                p.addLine(to: pt(14, 2))
+                p.addCurve(to: pt(16, 4), control1: pt(15.1, 2), control2: pt(16, 2.9))
+                p.addLine(to: pt(16, 6))
+                p.move(to: pt(19, 6))
+                p.addLine(to: pt(19, 20))
+                p.addCurve(to: pt(17, 22), control1: pt(19, 21.1), control2: pt(18.1, 22))
+                p.addLine(to: pt(7, 22))
+                p.addCurve(to: pt(5, 20), control1: pt(5.9, 22), control2: pt(5, 21.1))
+                p.addLine(to: pt(5, 6))
+                p.move(to: pt(10, 11))
+                p.addLine(to: pt(10, 17))
+                p.move(to: pt(14, 11))
+                p.addLine(to: pt(14, 17))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .heart:
+                var p = Path()
+                p.move(to: pt(12, 20.5))
+                p.addCurve(to: pt(2.5, 9.5), control1: pt(6.5, 16.5), control2: pt(2.5, 13.5))
+                p.addCurve(to: pt(7.2, 4), control1: pt(2.5, 6.2), control2: pt(4.6, 4))
+                p.addCurve(to: pt(12, 6.8), control1: pt(9.2, 4), control2: pt(10.8, 5.1))
+                p.addCurve(to: pt(16.8, 4), control1: pt(13.2, 5.1), control2: pt(14.8, 4))
+                p.addCurve(to: pt(21.5, 9.5), control1: pt(19.4, 4), control2: pt(21.5, 6.2))
+                p.addCurve(to: pt(12, 20.5), control1: pt(21.5, 13.5), control2: pt(17.5, 16.5))
+                p.closeSubpath()
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .circleHelp:
+                var p = Path()
+                p.addEllipse(in: CGRect(x: 2 * sx, y: 2 * sy, width: 20 * sx, height: 20 * sy))
+                p.move(to: pt(9.1, 9))
+                p.addCurve(to: pt(14.8, 9.8), control1: pt(9.7, 6.5), control2: pt(14.8, 6.8))
+                p.addCurve(to: pt(12, 13.5), control1: pt(14.8, 11.6), control2: pt(12, 12.1))
+                context.stroke(p, with: .color(color), style: stroke)
+                let dot = Path(ellipseIn: CGRect(x: 11 * sx, y: 16 * sy, width: 2 * sx, height: 2 * sy))
+                context.fill(dot, with: .color(color))
+
+            case .qrCode:
+                var p = Path()
+                p.addRoundedRect(in: CGRect(x: 3 * sx, y: 3 * sy, width: 6 * sx, height: 6 * sy), cornerSize: CGSize(width: 1 * sx, height: 1 * sy))
+                p.addRoundedRect(in: CGRect(x: 15 * sx, y: 3 * sy, width: 6 * sx, height: 6 * sy), cornerSize: CGSize(width: 1 * sx, height: 1 * sy))
+                p.addRoundedRect(in: CGRect(x: 3 * sx, y: 15 * sy, width: 6 * sx, height: 6 * sy), cornerSize: CGSize(width: 1 * sx, height: 1 * sy))
+                p.move(to: pt(15, 15))
+                p.addLine(to: pt(21, 15))
+                p.move(to: pt(15, 21))
+                p.addLine(to: pt(21, 21))
+                p.move(to: pt(15, 18))
+                p.addLine(to: pt(18, 18))
+                p.move(to: pt(21, 18))
+                p.addLine(to: pt(21, 18.2))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .keyRound:
+                var p = Path()
+                p.addEllipse(in: CGRect(x: 2.5 * sx, y: 11.5 * sy, width: 8 * sx, height: 8 * sy))
+                p.move(to: pt(9.5, 12.5))
+                p.addLine(to: pt(20, 4))
+                p.move(to: pt(17, 6.5))
+                p.addLine(to: pt(20, 9.5))
+                p.move(to: pt(14.5, 8.5))
+                p.addLine(to: pt(17, 11))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .slidersHorizontal:
+                var p = Path()
+                p.move(to: pt(4, 6))
+                p.addLine(to: pt(10, 6))
+                p.move(to: pt(14, 6))
+                p.addLine(to: pt(20, 6))
+                p.move(to: pt(12, 4))
+                p.addLine(to: pt(12, 8))
+                p.move(to: pt(4, 12))
+                p.addLine(to: pt(7, 12))
+                p.move(to: pt(11, 12))
+                p.addLine(to: pt(20, 12))
+                p.move(to: pt(9, 10))
+                p.addLine(to: pt(9, 14))
+                p.move(to: pt(4, 18))
+                p.addLine(to: pt(15, 18))
+                p.move(to: pt(19, 18))
+                p.addLine(to: pt(20, 18))
+                p.move(to: pt(17, 16))
+                p.addLine(to: pt(17, 20))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .userMinus:
+                var p = Path()
+                p.addEllipse(in: CGRect(x: 5 * sx, y: 3 * sy, width: 8 * sx, height: 8 * sy))
+                p.move(to: pt(2, 21))
+                p.addLine(to: pt(2, 19))
+                p.addCurve(to: pt(6, 15), control1: pt(2, 16.8), control2: pt(3.8, 15))
+                p.addLine(to: pt(12, 15))
+                p.addCurve(to: pt(16, 19), control1: pt(14.2, 15), control2: pt(16, 16.8))
+                p.addLine(to: pt(16, 21))
+                p.move(to: pt(16, 11))
+                p.addLine(to: pt(22, 11))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .arrowRightLeft:
+                var p = Path()
+                p.move(to: pt(16, 3))
+                p.addLine(to: pt(20, 7))
+                p.addLine(to: pt(16, 11))
+                p.move(to: pt(4, 7))
+                p.addLine(to: pt(20, 7))
+                p.move(to: pt(8, 21))
+                p.addLine(to: pt(4, 17))
+                p.addLine(to: pt(8, 13))
+                p.move(to: pt(4, 17))
+                p.addLine(to: pt(20, 17))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .globe:
+                var p = Path()
+                p.addEllipse(in: CGRect(x: 2 * sx, y: 2 * sy, width: 20 * sx, height: 20 * sy))
+                p.addEllipse(in: CGRect(x: 8 * sx, y: 2 * sy, width: 8 * sx, height: 20 * sy))
+                p.move(to: pt(2, 12))
+                p.addLine(to: pt(22, 12))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .eye:
+                var p = Path()
+                p.move(to: pt(2, 12))
+                p.addCurve(to: pt(22, 12), control1: pt(6, 5), control2: pt(18, 5))
+                p.addCurve(to: pt(2, 12), control1: pt(18, 19), control2: pt(6, 19))
+                p.closeSubpath()
+                p.addEllipse(in: CGRect(x: 9.5 * sx, y: 9.5 * sy, width: 5 * sx, height: 5 * sy))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .eyeOff:
+                var p = Path()
+                p.move(to: pt(2, 12))
+                p.addCurve(to: pt(22, 12), control1: pt(6, 5), control2: pt(18, 5))
+                p.addCurve(to: pt(2, 12), control1: pt(18, 19), control2: pt(6, 19))
+                p.closeSubpath()
+                p.move(to: pt(3, 3))
+                p.addLine(to: pt(21, 21))
+                context.stroke(p, with: .color(color), style: stroke)
+
+            case .fileCheck2:
+                var p = Path()
+                p.move(to: pt(14, 2))
+                p.addLine(to: pt(6, 2))
+                p.addCurve(to: pt(4, 4), control1: pt(4.9, 2), control2: pt(4, 2.9))
+                p.addLine(to: pt(4, 12))
+                p.move(to: pt(12, 22))
+                p.addLine(to: pt(18, 22))
+                p.addCurve(to: pt(20, 20), control1: pt(19.1, 22), control2: pt(20, 21.1))
+                p.addLine(to: pt(20, 8))
+                p.addLine(to: pt(14, 2))
+                p.move(to: pt(14, 2))
+                p.addLine(to: pt(14, 8))
+                p.addLine(to: pt(20, 8))
+                p.move(to: pt(3, 18))
+                p.addLine(to: pt(5.5, 20.5))
+                p.addLine(to: pt(10, 16))
                 context.stroke(p, with: .color(color), style: stroke)
             }
         }

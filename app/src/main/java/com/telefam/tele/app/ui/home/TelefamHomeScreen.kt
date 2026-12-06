@@ -1,7 +1,14 @@
 package com.telefam.tele.app.ui.home
 
+import android.app.Activity
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -74,15 +81,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.telefam.tele.app.R
+import com.telefam.tele.app.data.TelefamAccountDataExportDto
 import com.telefam.tele.app.data.TelefamAppearanceSettingsDto
 import com.telefam.tele.app.data.TelefamChatDeliveryState
 import com.telefam.tele.app.data.TelefamChatMessageItem
 import com.telefam.tele.app.data.TelefamContactSummaryDto
+import com.telefam.tele.app.data.TelefamContentPreferencesDto
 import com.telefam.tele.app.data.TelefamConversationUiItem
+import com.telefam.tele.app.data.TelefamCountries
 import com.telefam.tele.app.data.TelefamCountry
+import com.telefam.tele.app.data.TelefamNotificationSettingsDto
+import com.telefam.tele.app.data.TelefamPolicyStatusDto
 import com.telefam.tele.app.data.TelefamPrivacySettingsDto
+import com.telefam.tele.app.data.TelefamProblemTicketDto
 import com.telefam.tele.app.data.TelefamProcessedUploadImage
 import com.telefam.tele.app.data.TelefamSafetyNumberSummary
+import com.telefam.tele.app.data.TelefamSavedAccountSummaryDto
 import com.telefam.tele.app.data.TelefamStickerItemDto
 import com.telefam.tele.app.data.TelefamThemesCatalog
 import com.telefam.tele.app.data.TelefamUserProfileDto
@@ -98,7 +112,22 @@ import com.telefam.tele.app.ui.contacts.TelefamContactAvatar
 import com.telefam.tele.app.ui.contacts.TelefamContactsScreen
 import com.telefam.tele.app.ui.contacts.TelefamUserProfileScreen
 import com.telefam.tele.app.ui.profile.TelefamProfileScreen
+import com.telefam.tele.app.ui.settings.TelefamAboutScreen
+import com.telefam.tele.app.ui.settings.TelefamAccountPrivacyScreen
+import com.telefam.tele.app.ui.settings.TelefamAddAccountScreen
+import com.telefam.tele.app.ui.settings.TelefamBlockedAccountsScreen
+import com.telefam.tele.app.ui.settings.TelefamContentPreferencesScreen
+import com.telefam.tele.app.ui.settings.TelefamDeleteAccountScreen
+import com.telefam.tele.app.ui.settings.TelefamHelpSupportScreen
+import com.telefam.tele.app.ui.settings.TelefamInteractionPrivacyScreen
+import com.telefam.tele.app.ui.settings.TelefamNotificationsSettingsScreen
+import com.telefam.tele.app.ui.settings.TelefamPhoneVerificationForContactsDialog
 import com.telefam.tele.app.ui.settings.TelefamPrivacySettingsScreen
+import com.telefam.tele.app.ui.settings.TelefamReportProblemScreen
+import com.telefam.tele.app.ui.settings.TelefamSafetyCenterScreen
+import com.telefam.tele.app.ui.settings.TelefamSettingsHomeScreen
+import com.telefam.tele.app.ui.settings.TelefamShareProfileScreen
+import com.telefam.tele.app.ui.settings.TelefamTermsAndPoliciesScreen
 import com.telefam.tele.app.ui.settings.TelefamThemeWallpaperLayer
 import com.telefam.tele.app.ui.settings.TelefamThemesScreen
 import com.telefam.tele.app.ui.theme.LocalTelefamColors
@@ -197,6 +226,53 @@ fun TelefamHomeScreen(
     onLoadMoreStickers: () -> Unit = {},
     onRequestStickerPreviewBytes: (TelefamStickerItemDto) -> Unit = {},
     onRetryChatMessage: (TelefamChatMessageItem) -> Unit = {},
+    authMethod: String = "",
+    displayIdentifier: String = "",
+    notificationSettings: TelefamNotificationSettingsDto = TelefamNotificationSettingsDto(),
+    contentPreferences: TelefamContentPreferencesDto = TelefamContentPreferencesDto(),
+    policyStatus: TelefamPolicyStatusDto = TelefamPolicyStatusDto(),
+    savedAccounts: List<TelefamSavedAccountSummaryDto> = emptyList(),
+    showAddAccountLogoutPreview: Boolean = false,
+    accountSwitchPreviewTarget: TelefamSavedAccountSummaryDto? = null,
+    accountSwitchSuccessMessage: String? = null,
+    recoveredFromDeletionNotice: Boolean = false,
+    settingsSearchQuery: String = "",
+    phoneVerifyForContactsDialogOpen: Boolean = false,
+    phoneVerifyForContactsChallengeId: String = "",
+    phoneVerifyForContactsLoading: Boolean = false,
+    phoneVerifyForContactsError: String? = null,
+    blockedUsers: List<TelefamContactSummaryDto> = emptyList(),
+    isBlockedUsersLoading: Boolean = false,
+    problemTickets: List<TelefamProblemTicketDto> = emptyList(),
+    latestSubmittedTicket: TelefamProblemTicketDto? = null,
+    isSubmittingTicket: Boolean = false,
+    accountDataExport: TelefamAccountDataExportDto? = null,
+    isExportingData: Boolean = false,
+    deleteAccountOtpChallengeId: String = "",
+    deleteAccountOtpMaskedTarget: String = "",
+    deleteAccountLoading: Boolean = false,
+    deleteAccountError: String? = null,
+    onSettingsSearchQueryChange: (String) -> Unit = {},
+    onUpdateNotificationSettings: (TelefamNotificationSettingsDto) -> Unit = {},
+    onUpdateContentPreferences: (TelefamContentPreferencesDto) -> Unit = {},
+    onAgreePolicies: (String, String, String) -> Unit = { _, _, _ -> },
+    onSubmitProblemTicket: (category: String, subject: String, details: String) -> Unit = { _, _, _ -> },
+    onClearLatestTicketBanner: () -> Unit = {},
+    onRequestAddAnotherAccount: () -> Unit = {},
+    onDismissAddAccountLogoutPreview: () -> Unit = {},
+    onConfirmAddAnotherAccount: () -> Unit = {},
+    onRequestSwitchAccount: (TelefamSavedAccountSummaryDto) -> Unit = {},
+    onDismissAccountSwitchPreview: () -> Unit = {},
+    onConfirmSwitchAccount: () -> Unit = {},
+    onRemoveSavedAccount: (String) -> Unit = {},
+    onExportMyAccountData: () -> Unit = {},
+    onSendDeleteAccountOtp: () -> Unit = {},
+    onConfirmDeleteAccountWithOtp: (String) -> Unit = {},
+    onConfirmDeleteAccountWithGoogle: (Activity) -> Unit = {},
+    onSendPhoneVerifyOtpForContacts: (phoneDigits: String, country: TelefamCountry) -> Unit = { _, _ -> },
+    onConfirmPhoneVerifyOtpForContacts: (String) -> Unit = {},
+    onDismissPhoneVerifyForContactsDialog: () -> Unit = {},
+    onDismissAccountNotices: () -> Unit = {},
     onSelectTab: (TelefamHomeTab) -> Unit,
     onToggleTheme: (currentlyDark: Boolean) -> Unit,
     onSignOut: () -> Unit
@@ -206,6 +282,7 @@ fun TelefamHomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val comingSoonText = stringResource(R.string.telefam_coming_soon)
+    val recoveredText = stringResource(R.string.telefam_account_recovered_notice)
 
     fun showMessage(message: String) {
         scope.launch {
@@ -226,6 +303,18 @@ fun TelefamHomeScreen(
         }
     }
 
+    LaunchedEffect(accountSwitchSuccessMessage, recoveredFromDeletionNotice) {
+        if (recoveredFromDeletionNotice) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(recoveredText)
+            onDismissAccountNotices()
+        } else if (!accountSwitchSuccessMessage.isNullOrBlank()) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(accountSwitchSuccessMessage)
+            onDismissAccountNotices()
+        }
+    }
+
     BackHandler(
         enabled = activeHomeOverlay != TelefamHomeOverlay.NONE ||
             selectedUserProfile != null ||
@@ -241,6 +330,20 @@ fun TelefamHomeScreen(
                 }
             }
             TelefamHomeOverlay.INDIVIDUAL_CHAT -> onCloseIndividualChat()
+            TelefamHomeOverlay.SETTINGS_ADD_ACCOUNT,
+            TelefamHomeOverlay.SETTINGS_DELETE_ACCOUNT,
+            TelefamHomeOverlay.SETTINGS_ACCOUNT_PRIVACY,
+            TelefamHomeOverlay.SETTINGS_INTERACTION_PRIVACY,
+            TelefamHomeOverlay.SETTINGS_SHARE_PROFILE,
+            TelefamHomeOverlay.SETTINGS_NOTIFICATIONS,
+            TelefamHomeOverlay.SETTINGS_CONTENT_PREFS,
+            TelefamHomeOverlay.SETTINGS_BLOCKED_ACCOUNTS,
+            TelefamHomeOverlay.SETTINGS_REPORT_PROBLEM,
+            TelefamHomeOverlay.SETTINGS_SAFETY_CENTER,
+            TelefamHomeOverlay.SETTINGS_HELP_SUPPORT,
+            TelefamHomeOverlay.SETTINGS_TERMS_POLICIES,
+            TelefamHomeOverlay.SETTINGS_ABOUT -> onOpenHomeOverlay(TelefamHomeOverlay.SETTINGS_HOME)
+            TelefamHomeOverlay.SETTINGS_HOME,
             TelefamHomeOverlay.PRIVACY_SETTINGS,
             TelefamHomeOverlay.THEMES_AND_BUBBLES -> onCloseHomeOverlay()
             TelefamHomeOverlay.NONE -> {
@@ -306,6 +409,62 @@ fun TelefamHomeScreen(
                                 settings = privacySettings,
                                 onBack = onCloseHomeOverlay,
                                 onUpdateSettings = onUpdatePrivacySettings,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        activeHomeOverlay.isSettingsOverlay() -> {
+                            TelefamSettingsOverlayHost(
+                                overlay = activeHomeOverlay,
+                                profile = profile,
+                                avatarBytes = avatarBytes,
+                                contactMediaBytesById = contactMediaBytesById,
+                                authMethod = authMethod,
+                                displayIdentifier = displayIdentifier,
+                                suggestedCountry = suggestedCountry,
+                                privacySettings = privacySettings,
+                                notificationSettings = notificationSettings,
+                                contentPreferences = contentPreferences,
+                                policyStatus = policyStatus,
+                                savedAccounts = savedAccounts,
+                                showAddAccountLogoutPreview = showAddAccountLogoutPreview,
+                                accountSwitchPreviewTarget = accountSwitchPreviewTarget,
+                                settingsSearchQuery = settingsSearchQuery,
+                                blockedUsers = blockedUsers,
+                                isBlockedUsersLoading = isBlockedUsersLoading,
+                                problemTickets = problemTickets,
+                                latestSubmittedTicket = latestSubmittedTicket,
+                                isSubmittingTicket = isSubmittingTicket,
+                                accountDataExport = accountDataExport,
+                                isExportingData = isExportingData,
+                                deleteAccountOtpChallengeId = deleteAccountOtpChallengeId,
+                                deleteAccountOtpMaskedTarget = deleteAccountOtpMaskedTarget,
+                                deleteAccountLoading = deleteAccountLoading,
+                                deleteAccountError = deleteAccountError,
+                                onSettingsSearchQueryChange = onSettingsSearchQueryChange,
+                                onOpenOverlay = onOpenHomeOverlay,
+                                onCloseOverlay = onCloseHomeOverlay,
+                                onUpdatePrivacySettings = onUpdatePrivacySettings,
+                                onUpdateNotificationSettings = onUpdateNotificationSettings,
+                                onUpdateContentPreferences = onUpdateContentPreferences,
+                                onAgreePolicies = onAgreePolicies,
+                                onUnblockUser = { targetId -> onBlockUser(targetId, false) },
+                                onSubmitTicket = onSubmitProblemTicket,
+                                onDismissTicketSuccess = onClearLatestTicketBanner,
+                                onRequestAddAccount = onRequestAddAnotherAccount,
+                                onDismissAddLogoutPreview = onDismissAddAccountLogoutPreview,
+                                onConfirmAddAccount = onConfirmAddAnotherAccount,
+                                onRequestSwitchAccount = onRequestSwitchAccount,
+                                onDismissSwitchPreview = onDismissAccountSwitchPreview,
+                                onConfirmSwitchAccount = onConfirmSwitchAccount,
+                                onRemoveAccount = onRemoveSavedAccount,
+                                onExportData = onExportMyAccountData,
+                                onSendDeleteOtp = onSendDeleteAccountOtp,
+                                onConfirmDeleteWithOtp = onConfirmDeleteAccountWithOtp,
+                                onConfirmDeleteWithGoogle = onConfirmDeleteAccountWithGoogle,
+                                onMessageToast = ::showMessage,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
@@ -445,6 +604,8 @@ fun TelefamHomeScreen(
                                 onBackgroundCropped = onBackgroundCropped,
                                 onRemoveBackgroundAt = onRemoveBackgroundAt,
                                 onComingSoon = ::showComingSoon,
+                                onOpenSettings = { onOpenHomeOverlay(TelefamHomeOverlay.SETTINGS_HOME) },
+                                onOpenShareProfile = { onOpenHomeOverlay(TelefamHomeOverlay.SETTINGS_SHARE_PROFILE) },
                                 onSignOut = onSignOut,
                                 modifier = Modifier
                                     .weight(1f)
@@ -534,6 +695,60 @@ fun TelefamHomeScreen(
                             )
                         }
 
+                        activeHomeOverlay.isSettingsOverlay() -> {
+                            TelefamSettingsOverlayHost(
+                                overlay = activeHomeOverlay,
+                                profile = profile,
+                                avatarBytes = avatarBytes,
+                                contactMediaBytesById = contactMediaBytesById,
+                                authMethod = authMethod,
+                                displayIdentifier = displayIdentifier,
+                                suggestedCountry = suggestedCountry,
+                                privacySettings = privacySettings,
+                                notificationSettings = notificationSettings,
+                                contentPreferences = contentPreferences,
+                                policyStatus = policyStatus,
+                                savedAccounts = savedAccounts,
+                                showAddAccountLogoutPreview = showAddAccountLogoutPreview,
+                                accountSwitchPreviewTarget = accountSwitchPreviewTarget,
+                                settingsSearchQuery = settingsSearchQuery,
+                                blockedUsers = blockedUsers,
+                                isBlockedUsersLoading = isBlockedUsersLoading,
+                                problemTickets = problemTickets,
+                                latestSubmittedTicket = latestSubmittedTicket,
+                                isSubmittingTicket = isSubmittingTicket,
+                                accountDataExport = accountDataExport,
+                                isExportingData = isExportingData,
+                                deleteAccountOtpChallengeId = deleteAccountOtpChallengeId,
+                                deleteAccountOtpMaskedTarget = deleteAccountOtpMaskedTarget,
+                                deleteAccountLoading = deleteAccountLoading,
+                                deleteAccountError = deleteAccountError,
+                                onSettingsSearchQueryChange = onSettingsSearchQueryChange,
+                                onOpenOverlay = onOpenHomeOverlay,
+                                onCloseOverlay = onCloseHomeOverlay,
+                                onUpdatePrivacySettings = onUpdatePrivacySettings,
+                                onUpdateNotificationSettings = onUpdateNotificationSettings,
+                                onUpdateContentPreferences = onUpdateContentPreferences,
+                                onAgreePolicies = onAgreePolicies,
+                                onUnblockUser = { targetId -> onBlockUser(targetId, false) },
+                                onSubmitTicket = onSubmitProblemTicket,
+                                onDismissTicketSuccess = onClearLatestTicketBanner,
+                                onRequestAddAccount = onRequestAddAnotherAccount,
+                                onDismissAddLogoutPreview = onDismissAddAccountLogoutPreview,
+                                onConfirmAddAccount = onConfirmAddAnotherAccount,
+                                onRequestSwitchAccount = onRequestSwitchAccount,
+                                onDismissSwitchPreview = onDismissAccountSwitchPreview,
+                                onConfirmSwitchAccount = onConfirmSwitchAccount,
+                                onRemoveAccount = onRemoveSavedAccount,
+                                onExportData = onExportMyAccountData,
+                                onSendDeleteOtp = onSendDeleteAccountOtp,
+                                onConfirmDeleteWithOtp = onConfirmDeleteAccountWithOtp,
+                                onConfirmDeleteWithGoogle = onConfirmDeleteAccountWithGoogle,
+                                onMessageToast = ::showMessage,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
                         activeHomeOverlay == TelefamHomeOverlay.THEMES_AND_BUBBLES -> {
                             TelefamThemesScreen(
                                 appearance = appearanceSettings,
@@ -657,6 +872,8 @@ fun TelefamHomeScreen(
                                 onBackgroundCropped = onBackgroundCropped,
                                 onRemoveBackgroundAt = onRemoveBackgroundAt,
                                 onComingSoon = ::showComingSoon,
+                                onOpenSettings = { onOpenHomeOverlay(TelefamHomeOverlay.SETTINGS_HOME) },
+                                onOpenShareProfile = { onOpenHomeOverlay(TelefamHomeOverlay.SETTINGS_SHARE_PROFILE) },
                                 onSignOut = onSignOut,
                                 modifier = Modifier.weight(1f)
                             )
@@ -727,6 +944,232 @@ fun TelefamHomeScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (phoneVerifyForContactsDialogOpen) {
+        TelefamPhoneVerificationForContactsDialog(
+            suggestedCountry = suggestedCountry ?: TelefamCountries.all.first(),
+            challengeId = phoneVerifyForContactsChallengeId,
+            isLoading = phoneVerifyForContactsLoading,
+            errorMessage = phoneVerifyForContactsError,
+            onSendOtp = onSendPhoneVerifyOtpForContacts,
+            onConfirmOtp = onConfirmPhoneVerifyOtpForContacts,
+            onDismiss = onDismissPhoneVerifyForContactsDialog
+        )
+    }
+}
+
+private fun TelefamHomeOverlay.isSettingsOverlay(): Boolean = when (this) {
+    TelefamHomeOverlay.SETTINGS_HOME,
+    TelefamHomeOverlay.SETTINGS_ADD_ACCOUNT,
+    TelefamHomeOverlay.SETTINGS_DELETE_ACCOUNT,
+    TelefamHomeOverlay.SETTINGS_ACCOUNT_PRIVACY,
+    TelefamHomeOverlay.SETTINGS_INTERACTION_PRIVACY,
+    TelefamHomeOverlay.SETTINGS_SHARE_PROFILE,
+    TelefamHomeOverlay.SETTINGS_NOTIFICATIONS,
+    TelefamHomeOverlay.SETTINGS_CONTENT_PREFS,
+    TelefamHomeOverlay.SETTINGS_BLOCKED_ACCOUNTS,
+    TelefamHomeOverlay.SETTINGS_REPORT_PROBLEM,
+    TelefamHomeOverlay.SETTINGS_SAFETY_CENTER,
+    TelefamHomeOverlay.SETTINGS_HELP_SUPPORT,
+    TelefamHomeOverlay.SETTINGS_TERMS_POLICIES,
+    TelefamHomeOverlay.SETTINGS_ABOUT -> true
+    else -> false
+}
+
+@Composable
+private fun TelefamSettingsOverlayHost(
+    overlay: TelefamHomeOverlay,
+    profile: TelefamUserProfileDto?,
+    avatarBytes: ByteArray?,
+    contactMediaBytesById: Map<String, ByteArray>,
+    authMethod: String,
+    displayIdentifier: String,
+    suggestedCountry: TelefamCountry?,
+    privacySettings: TelefamPrivacySettingsDto,
+    notificationSettings: TelefamNotificationSettingsDto,
+    contentPreferences: TelefamContentPreferencesDto,
+    policyStatus: TelefamPolicyStatusDto,
+    savedAccounts: List<TelefamSavedAccountSummaryDto>,
+    showAddAccountLogoutPreview: Boolean,
+    accountSwitchPreviewTarget: TelefamSavedAccountSummaryDto?,
+    settingsSearchQuery: String,
+    blockedUsers: List<TelefamContactSummaryDto>,
+    isBlockedUsersLoading: Boolean,
+    problemTickets: List<TelefamProblemTicketDto>,
+    latestSubmittedTicket: TelefamProblemTicketDto?,
+    isSubmittingTicket: Boolean,
+    accountDataExport: TelefamAccountDataExportDto?,
+    isExportingData: Boolean,
+    deleteAccountOtpChallengeId: String,
+    deleteAccountOtpMaskedTarget: String,
+    deleteAccountLoading: Boolean,
+    deleteAccountError: String?,
+    onSettingsSearchQueryChange: (String) -> Unit,
+    onOpenOverlay: (TelefamHomeOverlay) -> Unit,
+    onCloseOverlay: () -> Unit,
+    onUpdatePrivacySettings: (TelefamPrivacySettingsDto) -> Unit,
+    onUpdateNotificationSettings: (TelefamNotificationSettingsDto) -> Unit,
+    onUpdateContentPreferences: (TelefamContentPreferencesDto) -> Unit,
+    onAgreePolicies: (String, String, String) -> Unit,
+    onUnblockUser: (String) -> Unit,
+    onSubmitTicket: (category: String, subject: String, details: String) -> Unit,
+    onDismissTicketSuccess: () -> Unit,
+    onRequestAddAccount: () -> Unit,
+    onDismissAddLogoutPreview: () -> Unit,
+    onConfirmAddAccount: () -> Unit,
+    onRequestSwitchAccount: (TelefamSavedAccountSummaryDto) -> Unit,
+    onDismissSwitchPreview: () -> Unit,
+    onConfirmSwitchAccount: () -> Unit,
+    onRemoveAccount: (String) -> Unit,
+    onExportData: () -> Unit,
+    onSendDeleteOtp: () -> Unit,
+    onConfirmDeleteWithOtp: (String) -> Unit,
+    onConfirmDeleteWithGoogle: (Activity) -> Unit,
+    onMessageToast: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val goBackToSettingsHome: () -> Unit = { onOpenOverlay(TelefamHomeOverlay.SETTINGS_HOME) }
+
+    AnimatedContent(
+        targetState = overlay,
+        transitionSpec = {
+            (fadeIn() + slideInHorizontally { it / 10 }) togetherWith (fadeOut() + slideOutHorizontally { -it / 10 })
+        },
+        label = "telefam_settings_subscreen_transition",
+        modifier = modifier
+    ) { currentOverlay ->
+        when (currentOverlay) {
+            TelefamHomeOverlay.SETTINGS_HOME -> {
+                TelefamSettingsHomeScreen(
+                    searchQuery = settingsSearchQuery,
+                    onSearchQueryChange = onSettingsSearchQueryChange,
+                    onSelectOverlay = onOpenOverlay,
+                    onBack = onCloseOverlay
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_ADD_ACCOUNT -> {
+                TelefamAddAccountScreen(
+                    activeUserId = profile?.userId.orEmpty(),
+                    savedAccounts = savedAccounts,
+                    activeAvatarBytes = avatarBytes,
+                    contactMediaBytesById = contactMediaBytesById,
+                    showAddLogoutPreview = showAddAccountLogoutPreview,
+                    switchPreviewTarget = accountSwitchPreviewTarget,
+                    onRequestAddAccount = onRequestAddAccount,
+                    onDismissAddLogoutPreview = onDismissAddLogoutPreview,
+                    onConfirmAddAccount = onConfirmAddAccount,
+                    onRequestSwitchAccount = onRequestSwitchAccount,
+                    onDismissSwitchPreview = onDismissSwitchPreview,
+                    onConfirmSwitchAccount = onConfirmSwitchAccount,
+                    onRemoveAccount = onRemoveAccount,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_DELETE_ACCOUNT -> {
+                TelefamDeleteAccountScreen(
+                    profile = profile,
+                    authMethod = authMethod,
+                    displayIdentifier = displayIdentifier,
+                    isExportingData = isExportingData,
+                    accountDataExport = accountDataExport,
+                    otpChallengeId = deleteAccountOtpChallengeId,
+                    otpMaskedTarget = deleteAccountOtpMaskedTarget,
+                    isLoading = deleteAccountLoading,
+                    errorMessage = deleteAccountError,
+                    onExportData = onExportData,
+                    onSendDeleteOtp = onSendDeleteOtp,
+                    onConfirmDeleteWithOtp = onConfirmDeleteWithOtp,
+                    onConfirmDeleteWithGoogle = onConfirmDeleteWithGoogle,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_ACCOUNT_PRIVACY -> {
+                TelefamAccountPrivacyScreen(
+                    settings = privacySettings,
+                    phoneVerified = profile?.phoneVerified == true,
+                    onUpdateSettings = onUpdatePrivacySettings,
+                    onOpenBlockedAccounts = { onOpenOverlay(TelefamHomeOverlay.SETTINGS_BLOCKED_ACCOUNTS) },
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_INTERACTION_PRIVACY -> {
+                TelefamInteractionPrivacyScreen(
+                    settings = privacySettings,
+                    phoneVerified = profile?.phoneVerified == true,
+                    onUpdateSettings = onUpdatePrivacySettings,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_SHARE_PROFILE -> {
+                TelefamShareProfileScreen(
+                    profile = profile,
+                    avatarBytes = avatarBytes,
+                    onBack = goBackToSettingsHome,
+                    onMessageToast = onMessageToast
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_NOTIFICATIONS -> {
+                TelefamNotificationsSettingsScreen(
+                    settings = notificationSettings,
+                    onUpdateSettings = onUpdateNotificationSettings,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_CONTENT_PREFS -> {
+                TelefamContentPreferencesScreen(
+                    prefs = contentPreferences,
+                    onUpdatePrefs = onUpdateContentPreferences,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_BLOCKED_ACCOUNTS -> {
+                TelefamBlockedAccountsScreen(
+                    blockedUsers = blockedUsers,
+                    mediaBytesById = contactMediaBytesById,
+                    isLoading = isBlockedUsersLoading,
+                    onUnblockUser = onUnblockUser,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_REPORT_PROBLEM -> {
+                TelefamReportProblemScreen(
+                    tickets = problemTickets,
+                    latestSubmittedTicket = latestSubmittedTicket,
+                    isSubmitting = isSubmittingTicket,
+                    onSubmitTicket = onSubmitTicket,
+                    onDismissSuccessBanner = onDismissTicketSuccess,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_SAFETY_CENTER -> {
+                TelefamSafetyCenterScreen(
+                    onOpenPrivacy = { onOpenOverlay(TelefamHomeOverlay.SETTINGS_ACCOUNT_PRIVACY) },
+                    onOpenReport = { onOpenOverlay(TelefamHomeOverlay.SETTINGS_REPORT_PROBLEM) },
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_HELP_SUPPORT -> {
+                TelefamHelpSupportScreen(
+                    onOpenReportProblem = { onOpenOverlay(TelefamHomeOverlay.SETTINGS_REPORT_PROBLEM) },
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_TERMS_POLICIES -> {
+                TelefamTermsAndPoliciesScreen(
+                    policyStatus = policyStatus,
+                    onAgreePolicies = onAgreePolicies,
+                    onBack = goBackToSettingsHome
+                )
+            }
+            TelefamHomeOverlay.SETTINGS_ABOUT -> {
+                TelefamAboutScreen(
+                    onOpenTerms = { onOpenOverlay(TelefamHomeOverlay.SETTINGS_TERMS_POLICIES) },
+                    onBack = goBackToSettingsHome
+                )
+            }
+            else -> Unit
         }
     }
 }

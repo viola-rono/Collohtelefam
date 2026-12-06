@@ -804,8 +804,13 @@ public actor TelefamChatStore {
 
     public func clearChatCache(ownerUserId: String) async {
         await cryptoEngine.clearState(userId: ownerUserId)
+        let remainingOps = loadPendingOps().filter { $0.userId != ownerUserId }
+        savePendingOps(remainingOps)
+        guard let key = sanitizeFileKey(ownerUserId) else { return }
+        try? FileManager.default.removeItem(at: baseDir.appendingPathComponent("convs_\(key).enc"))
+        let prefix = "msgs_\(key)_"
         if let files = try? FileManager.default.contentsOfDirectory(at: baseDir, includingPropertiesForKeys: nil) {
-            for f in files {
+            for f in files where f.lastPathComponent.hasPrefix(prefix) {
                 try? FileManager.default.removeItem(at: f)
             }
         }

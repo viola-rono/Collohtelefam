@@ -1451,4 +1451,394 @@ object TelefamLucideIcons {
             }
         }
     }
+
+    val ChevronRight: ImageVector by lazy {
+        lucideIcon("lucide_chevron_right") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 18f)
+                lineToRelative(6f, -6f)
+                lineToRelative(-6f, -6f)
+            }
+        }
+    }
+
+    val Trash2: ImageVector by lazy {
+        lucideIcon("lucide_trash_2") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 6f)
+                horizontalLineToRelative(18f)
+                moveTo(19f, 6f)
+                verticalLineToRelative(14f)
+                curveToRelative(0f, 1f, -1f, 2f, -2f, 2f)
+                horizontalLineTo(7f)
+                curveToRelative(-1f, 0f, -2f, -1f, -2f, -2f)
+                verticalLineTo(6f)
+                moveTo(8f, 6f)
+                verticalLineTo(4f)
+                curveToRelative(0f, -1f, 1f, -2f, 2f, -2f)
+                horizontalLineToRelative(4f)
+                curveToRelative(1f, 0f, 2f, 1f, 2f, 2f)
+                verticalLineToRelative(2f)
+                moveTo(10f, 11f)
+                verticalLineToRelative(6f)
+                moveTo(14f, 11f)
+                verticalLineToRelative(6f)
+            }
+        }
+    }
+
+    val Heart: ImageVector by lazy {
+        lucideIcon("lucide_heart") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(19f, 14f)
+                curveToRelative(1.49f, -1.46f, 3f, -3.21f, 3f, -5.5f)
+                arcTo(5.5f, 5.5f, 0f, isMoreThanHalf = false, isPositiveArc = false, 16.5f, 3f)
+                curveToRelative(-1.76f, 0f, -3f, 0.5f, -4.5f, 2f)
+                curveToRelative(-1.5f, -1.5f, -2.74f, -2f, -4.5f, -2f)
+                arcTo(5.5f, 5.5f, 0f, isMoreThanHalf = false, isPositiveArc = false, 2f, 8.5f)
+                curveToRelative(0f, 2.3f, 1.5f, 4.05f, 3f, 5.5f)
+                lineToRelative(7f, 7f)
+                close()
+            }
+        }
+    }
+
+    val CircleHelp: ImageVector by lazy {
+        lucideIcon("lucide_circle_help") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 2f)
+                arcToRelative(10f, 10f, 0f, isMoreThanHalf = true, isPositiveArc = true, 0f, 20f)
+                arcToRelative(10f, 10f, 0f, isMoreThanHalf = true, isPositiveArc = true, 0f, -20f)
+                moveTo(9.09f, 9f)
+                arcToRelative(3f, 3f, 0f, isMoreThanHalf = false, isPositiveArc = true, 5.83f, 1f)
+                curveToRelative(0f, 2f, -3f, 3f, -3f, 3f)
+                moveTo(12f, 17f)
+                horizontalLineToRelative(0.01f)
+            }
+        }
+    }
+
+    val Info: ImageVector by lazy {
+        lucideIcon("lucide_info") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 2f)
+                arcToRelative(10f, 10f, 0f, isMoreThanHalf = true, isPositiveArc = true, 0f, 20f)
+                arcToRelative(10f, 10f, 0f, isMoreThanHalf = true, isPositiveArc = true, 0f, -20f)
+                moveTo(12f, 16f)
+                verticalLineToRelative(-4f)
+                moveTo(12f, 8f)
+                horizontalLineToRelative(0.01f)
+            }
+        }
+    }
+
+    val QrCode: ImageVector by lazy {
+        lucideIcon("lucide_qr_code") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 3f)
+                horizontalLineToRelative(5f)
+                verticalLineToRelative(5f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(16f, 3f)
+                horizontalLineToRelative(5f)
+                verticalLineToRelative(5f)
+                horizontalLineToRelative(-5f)
+                close()
+                moveTo(3f, 16f)
+                horizontalLineToRelative(5f)
+                verticalLineToRelative(5f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(21f, 16f)
+                horizontalLineToRelative(-3f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, -2f, 2f)
+                verticalLineToRelative(3f)
+                moveTo(21f, 21f)
+                verticalLineToRelative(0.01f)
+                moveTo(12f, 7f)
+                verticalLineToRelative(3f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, -2f, 2f)
+                horizontalLineTo(7f)
+                moveTo(3f, 12f)
+                horizontalLineToRelative(0.01f)
+                moveTo(12f, 3f)
+                horizontalLineToRelative(0.01f)
+                moveTo(12f, 16f)
+                verticalLineToRelative(0.01f)
+                moveTo(16f, 12f)
+                horizontalLineToRelative(1f)
+                moveTo(21f, 12f)
+                verticalLineToRelative(0.01f)
+                moveTo(12f, 21f)
+                verticalLineToRelative(-1f)
+            }
+        }
+    }
+
+    val KeyRound: ImageVector by lazy {
+        lucideIcon("lucide_key_round") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(2.586f, 17.414f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 2f, 18.828f)
+                verticalLineTo(21f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = false, 1f, 1f)
+                horizontalLineToRelative(3f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = false, 1f, -1f)
+                verticalLineToRelative(-1f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, 1f, -1f)
+                horizontalLineToRelative(1f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = false, 1f, -1f)
+                verticalLineToRelative(-1f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, 1f, -1f)
+                horizontalLineToRelative(0.172f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 1.414f, -0.586f)
+                lineToRelative(0.814f, -0.814f)
+                arcToRelative(6.5f, 6.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, -4f, -4f)
+                close()
+                moveTo(16.5f, 7.5f)
+                horizontalLineToRelative(0.01f)
+            }
+        }
+    }
+
+    val SlidersHorizontal: ImageVector by lazy {
+        lucideIcon("lucide_sliders_horizontal") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(21f, 4f)
+                horizontalLineToRelative(-7f)
+                moveTo(10f, 4f)
+                horizontalLineTo(3f)
+                moveTo(21f, 12f)
+                horizontalLineToRelative(-9f)
+                moveTo(8f, 12f)
+                horizontalLineTo(3f)
+                moveTo(21f, 20f)
+                horizontalLineToRelative(-5f)
+                moveTo(12f, 20f)
+                horizontalLineTo(3f)
+                moveTo(14f, 2f)
+                verticalLineToRelative(4f)
+                moveTo(8f, 10f)
+                verticalLineToRelative(4f)
+                moveTo(16f, 18f)
+                verticalLineToRelative(4f)
+            }
+        }
+    }
+
+    val UserMinus: ImageVector by lazy {
+        lucideIcon("lucide_user_minus") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(16f, 21f)
+                verticalLineToRelative(-2f)
+                arcToRelative(4f, 4f, 0f, isMoreThanHalf = false, isPositiveArc = false, -4f, -4f)
+                horizontalLineTo(6f)
+                arcToRelative(4f, 4f, 0f, isMoreThanHalf = false, isPositiveArc = false, -4f, 4f)
+                verticalLineToRelative(2f)
+                moveTo(9f, 7f)
+                moveToRelative(-4f, 0f)
+                arcToRelative(4f, 4f, 0f, isMoreThanHalf = true, isPositiveArc = true, 8f, 0f)
+                arcToRelative(4f, 4f, 0f, isMoreThanHalf = true, isPositiveArc = true, -8f, 0f)
+                moveTo(22f, 11f)
+                horizontalLineToRelative(-6f)
+            }
+        }
+    }
+
+    val ArrowRightLeft: ImageVector by lazy {
+        lucideIcon("lucide_arrow_right_left") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveToRelative(16f, 3f)
+                lineToRelative(4f, 4f)
+                lineToRelative(-4f, 4f)
+                moveTo(20f, 7f)
+                horizontalLineTo(4f)
+                moveToRelative(4f, 14f)
+                lineToRelative(-4f, -4f)
+                lineToRelative(4f, -4f)
+                moveTo(4f, 17f)
+                horizontalLineToRelative(16f)
+            }
+        }
+    }
+
+    val Globe: ImageVector by lazy {
+        lucideIcon("lucide_globe") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 2f)
+                arcToRelative(10f, 10f, 0f, isMoreThanHalf = true, isPositiveArc = true, 0f, 20f)
+                arcToRelative(10f, 10f, 0f, isMoreThanHalf = true, isPositiveArc = true, 0f, -20f)
+                moveTo(12f, 2f)
+                arcToRelative(14.5f, 14.5f, 0f, isMoreThanHalf = false, isPositiveArc = false, 0f, 20f)
+                arcToRelative(14.5f, 14.5f, 0f, isMoreThanHalf = false, isPositiveArc = false, 0f, -20f)
+                moveTo(2f, 12f)
+                horizontalLineToRelative(20f)
+            }
+        }
+    }
+
+    val Sparkles: ImageVector by lazy {
+        lucideIcon("lucide_sparkles") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9.937f, 15.5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 8.5f, 14.063f)
+                lineToRelative(-6.135f, -1.582f)
+                arcToRelative(0.5f, 0.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, -0.962f)
+                lineTo(8.5f, 9.936f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 9.937f, 8.5f)
+                lineToRelative(1.582f, -6.135f)
+                arcToRelative(0.5f, 0.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0.963f, 0f)
+                lineTo(14.063f, 8.5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 15.5f, 9.937f)
+                lineToRelative(6.135f, 1.581f)
+                arcToRelative(0.5f, 0.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 0.964f)
+                lineTo(15.5f, 14.063f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, -1.437f, 1.437f)
+                lineToRelative(-1.582f, 6.135f)
+                arcToRelative(0.5f, 0.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, -0.963f, 0f)
+                close()
+                moveTo(20f, 3f)
+                verticalLineToRelative(4f)
+                moveTo(22f, 5f)
+                horizontalLineToRelative(-4f)
+                moveTo(4f, 17f)
+                verticalLineToRelative(2f)
+                moveTo(5f, 18f)
+                horizontalLineTo(3f)
+            }
+        }
+    }
+
+    val Eye: ImageVector by lazy {
+        lucideIcon("lucide_eye") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(2.062f, 12.348f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, -0.696f)
+                arcToRelative(10.75f, 10.75f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19.876f, 0f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 0.696f)
+                arcToRelative(10.75f, 10.75f, 0f, isMoreThanHalf = false, isPositiveArc = true, -19.876f, 0f)
+                moveTo(12f, 12f)
+                moveToRelative(-3f, 0f)
+                arcToRelative(3f, 3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 6f, 0f)
+                arcToRelative(3f, 3f, 0f, isMoreThanHalf = true, isPositiveArc = true, -6f, 0f)
+            }
+        }
+    }
+
+    val EyeOff: ImageVector by lazy {
+        lucideIcon("lucide_eye_off") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(10.733f, 5.076f)
+                arcToRelative(10.744f, 10.744f, 0f, isMoreThanHalf = false, isPositiveArc = true, 11.205f, 6.575f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 0.696f)
+                arcToRelative(10.747f, 10.747f, 0f, isMoreThanHalf = false, isPositiveArc = true, -1.444f, 2.49f)
+                moveTo(14.084f, 14.158f)
+                arcToRelative(3f, 3f, 0f, isMoreThanHalf = false, isPositiveArc = true, -4.242f, -4.242f)
+                moveTo(17.479f, 17.499f)
+                arcToRelative(10.75f, 10.75f, 0f, isMoreThanHalf = false, isPositiveArc = true, -15.417f, -5.151f)
+                arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, -0.696f)
+                arcToRelative(10.75f, 10.75f, 0f, isMoreThanHalf = false, isPositiveArc = true, 4.446f, -5.143f)
+                moveTo(2f, 2f)
+                lineToRelative(20f, 20f)
+            }
+        }
+    }
+
+    val FileCheck2: ImageVector by lazy {
+        lucideIcon("lucide_file_check_2") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 22f)
+                horizontalLineToRelative(14f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 2f, -2f)
+                verticalLineTo(7f)
+                lineToRelative(-5f, -5f)
+                horizontalLineTo(6f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, -2f, 2f)
+                verticalLineToRelative(4f)
+                moveTo(14f, 2f)
+                verticalLineToRelative(4f)
+                arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 2f, 2f)
+                horizontalLineToRelative(4f)
+                moveToRelative(-17f, 7f)
+                lineToRelative(2f, 2f)
+                lineToRelative(4f, -4f)
+            }
+        }
+    }
 }

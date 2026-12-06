@@ -5,6 +5,7 @@ public enum TelefamApiFailure: Error, Sendable {
     case noInternet(message: String)
     case cooldownActive(remainingSeconds: Int64, nextCooldownSeconds: Int64, attemptCount: Int, message: String)
     case unauthorized(message: String)
+    case serverCode(code: String, message: String)
     case genericError(message: String)
 
     public var userMessage: String {
@@ -12,6 +13,7 @@ public enum TelefamApiFailure: Error, Sendable {
         case .noInternet(let msg),
              .cooldownActive(_, _, _, let msg),
              .unauthorized(let msg),
+             .serverCode(_, let msg),
              .genericError(let msg):
             return msg
         }

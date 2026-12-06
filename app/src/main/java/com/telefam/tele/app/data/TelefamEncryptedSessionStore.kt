@@ -96,6 +96,12 @@ interface TelefamSessionStorage {
     suspend fun clearSession()
     suspend fun loadThemeMode(): TelefamThemeMode
     suspend fun saveThemeMode(mode: TelefamThemeMode)
+    suspend fun loadSavedAccounts(): List<TelefamSavedAccountSummaryDto> = emptyList()
+    suspend fun switchActiveAccount(userId: String): TelefamAuthSessionResponseDto? = null
+    suspend fun removeSavedAccount(userId: String): TelefamAuthSessionResponseDto? = null
+    suspend fun updateSavedAccountProfile(userId: String, profile: TelefamUserProfileDto) {}
+    suspend fun beginAddAccountFlow() { clearSession() }
+    suspend fun getSavedSessionForUser(userId: String): TelefamAuthSessionResponseDto? = null
 }
 
 class TelefamEncryptedSessionStore(
@@ -107,30 +113,158 @@ class TelefamEncryptedSessionStore(
         .addLast(KotlinJsonAdapterFactory())
         .build()
     private val sessionAdapter = moshi.adapter(TelefamAuthSessionResponseDto::class.java)
+    private val vaultAdapter = moshi.adapter(TelefamMultiAccountVaultDto::class.java)
     private val sessionBlobKey = stringPreferencesKey("telefam_encrypted_session_blob")
+    private val vaultBlobKey = stringPreferencesKey("telefam_encrypted_multi_account_vault_v2")
     private val themeModeKey = stringPreferencesKey("telefam_theme_mode")
+    private val vaultMutex = Mutex()
 
-    override suspend fun loadSession(): TelefamAuthSessionResponseDto? {
+    private suspend fun readVaultLocked(): TelefamMultiAccountVaultDto {
         val prefs = runCatching { context.telefamSecureSessionDataStore.data.first() }.getOrNull()
-            ?: return null
-        val encryptedBlob = prefs[sessionBlobKey] ?: return null
-        val decryptedBytes = cipherBox.decrypt(encryptedBlob) ?: return null
-        val json = decryptedBytes.toString(Charsets.UTF_8)
-        return runCatching { sessionAdapter.fromJson(json) }.getOrNull()
+            ?: return TelefamMultiAccountVaultDto()
+        val encryptedVault = prefs[vaultBlobKey]
+        if (encryptedVault != null) {
+            val decrypted = cipherBox.decrypt(encryptedVault)?.toString(Charsets.UTF_8)
+            val parsed = decrypted?.let { runCatching { vaultAdapter.fromJson(it) }.getOrNull() }
+            if (parsed != null) return parsed
+        }
+        // Migrate legacy single-session blob on first read
+        val legacyBlob = prefs[sessionBlobKey] ?: return TelefamMultiAccountVaultDto()
+        val legacyJson = cipherBox.decrypt(legacyBlob)?.toString(Charsets.UTF_8) ?: return TelefamMultiAccountVaultDto()
+        val legacySession = runCatching { sessionAdapter.fromJson(legacyJson) }.getOrNull()
+            ?: return TelefamMultiAccountVaultDto()
+        val migrated = TelefamMultiAccountVaultDto(
+            activeUserId = legacySession.userId,
+            sessionsByUserId = mapOf(legacySession.userId to legacySession),
+            lastActiveByUserId = mapOf(legacySession.userId to System.currentTimeMillis())
+        )
+        writeVaultLocked(migrated)
+        return migrated
     }
 
-    override suspend fun saveSession(session: TelefamAuthSessionResponseDto) {
-        val jsonBytes = sessionAdapter.toJson(session).toByteArray(Charsets.UTF_8)
-        val encryptedBlob = cipherBox.encrypt(jsonBytes)
+    private suspend fun writeVaultLocked(vault: TelefamMultiAccountVaultDto) {
+        val jsonBytes = vaultAdapter.toJson(vault).toByteArray(Charsets.UTF_8)
+        val encryptedVault = cipherBox.encrypt(jsonBytes)
+        val activeSession = vault.activeUserId?.let { vault.sessionsByUserId[it] }
         context.telefamSecureSessionDataStore.edit { prefs ->
-            prefs[sessionBlobKey] = encryptedBlob
+            prefs[vaultBlobKey] = encryptedVault
+            if (activeSession != null) {
+                prefs[sessionBlobKey] = cipherBox.encrypt(sessionAdapter.toJson(activeSession).toByteArray(Charsets.UTF_8))
+            } else {
+                prefs.remove(sessionBlobKey)
+            }
         }
     }
 
-    override suspend fun clearSession() {
-        context.telefamSecureSessionDataStore.edit { prefs ->
-            prefs.remove(sessionBlobKey)
+    override suspend fun loadSession(): TelefamAuthSessionResponseDto? = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        val activeId = vault.activeUserId ?: return@withLock null
+        vault.sessionsByUserId[activeId]
+    }
+
+    override suspend fun saveSession(session: TelefamAuthSessionResponseDto) = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        val existing = vault.sessionsByUserId[session.userId]
+        val mergedProfile = session.profile ?: existing?.profile
+        val mergedSession = session.copy(profile = mergedProfile)
+        val nextSessions = vault.sessionsByUserId.toMutableMap().apply {
+            put(session.userId, mergedSession)
         }
+        val nextLastActive = vault.lastActiveByUserId.toMutableMap().apply {
+            put(session.userId, System.currentTimeMillis())
+        }
+        writeVaultLocked(
+            TelefamMultiAccountVaultDto(
+                activeUserId = session.userId,
+                sessionsByUserId = nextSessions,
+                lastActiveByUserId = nextLastActive
+            )
+        )
+    }
+
+    override suspend fun clearSession() = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        val activeId = vault.activeUserId ?: return@withLock
+        val nextSessions = vault.sessionsByUserId.toMutableMap().apply { remove(activeId) }
+        val nextLastActive = vault.lastActiveByUserId.toMutableMap().apply { remove(activeId) }
+        writeVaultLocked(
+            TelefamMultiAccountVaultDto(
+                activeUserId = null,
+                sessionsByUserId = nextSessions,
+                lastActiveByUserId = nextLastActive
+            )
+        )
+    }
+
+    override suspend fun loadSavedAccounts(): List<TelefamSavedAccountSummaryDto> = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        vault.sessionsByUserId.values.map { session ->
+            val p = session.profile
+            TelefamSavedAccountSummaryDto(
+                userId = session.userId,
+                displayName = p?.displayName?.takeIf { it.isNotBlank() } ?: "Telefam User",
+                username = p?.username?.takeIf { it.isNotBlank() } ?: ("tele" + session.userId.take(4).lowercase()),
+                displayIdentifier = session.displayIdentifier,
+                authMethod = session.authMethod,
+                avatarMediaId = p?.avatarMediaId,
+                lastActiveEpochMs = vault.lastActiveByUserId[session.userId] ?: 0L
+            )
+        }.sortedByDescending { it.lastActiveEpochMs }
+    }
+
+    override suspend fun switchActiveAccount(userId: String): TelefamAuthSessionResponseDto? = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        val target = vault.sessionsByUserId[userId] ?: return@withLock null
+        val nextLastActive = vault.lastActiveByUserId.toMutableMap().apply {
+            put(userId, System.currentTimeMillis())
+        }
+        writeVaultLocked(
+            vault.copy(
+                activeUserId = userId,
+                lastActiveByUserId = nextLastActive
+            )
+        )
+        target
+    }
+
+    override suspend fun removeSavedAccount(userId: String): TelefamAuthSessionResponseDto? = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        val wasActive = vault.activeUserId == userId
+        val nextSessions = vault.sessionsByUserId.toMutableMap().apply { remove(userId) }
+        val nextLastActive = vault.lastActiveByUserId.toMutableMap().apply { remove(userId) }
+        val nextActiveId = if (wasActive) {
+            nextSessions.keys.maxByOrNull { nextLastActive[it] ?: 0L }
+        } else {
+            vault.activeUserId
+        }
+        writeVaultLocked(
+            TelefamMultiAccountVaultDto(
+                activeUserId = nextActiveId,
+                sessionsByUserId = nextSessions,
+                lastActiveByUserId = nextLastActive
+            )
+        )
+        nextActiveId?.let { nextSessions[it] }
+    }
+
+    override suspend fun updateSavedAccountProfile(userId: String, profile: TelefamUserProfileDto) = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        val existing = vault.sessionsByUserId[userId] ?: return@withLock
+        val nextSessions = vault.sessionsByUserId.toMutableMap().apply {
+            put(userId, existing.copy(profile = profile))
+        }
+        writeVaultLocked(vault.copy(sessionsByUserId = nextSessions))
+    }
+
+    override suspend fun beginAddAccountFlow() = vaultMutex.withLock {
+        val vault = readVaultLocked()
+        if (vault.activeUserId != null) {
+            writeVaultLocked(vault.copy(activeUserId = null))
+        }
+    }
+
+    override suspend fun getSavedSessionForUser(userId: String): TelefamAuthSessionResponseDto? = vaultMutex.withLock {
+        readVaultLocked().sessionsByUserId[userId]
     }
 
     override suspend fun loadThemeMode(): TelefamThemeMode {

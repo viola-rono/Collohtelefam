@@ -141,6 +141,7 @@ object TelefamClientProfileSanitizer {
 
     fun sanitizePrivacyAudience(raw: String?): String {
         return when (raw?.trim()?.uppercase(Locale.US)) {
+            "CONTACTS" -> "CONTACTS"
             "NOBODY" -> "NOBODY"
             else -> "ANYONE"
         }
@@ -154,8 +155,68 @@ object TelefamClientProfileSanitizer {
             forwardMessage = sanitizePrivacyAudience(raw.forwardMessage),
             copyMessage = sanitizePrivacyAudience(raw.copyMessage),
             saveMedia = sanitizePrivacyAudience(raw.saveMedia),
-            allowCalls = sanitizePrivacyAudience(raw.allowCalls)
+            allowCalls = sanitizePrivacyAudience(raw.allowCalls),
+            whoCanSeeVideos = sanitizePrivacyAudience(raw.whoCanSeeVideos),
+            whoCanSeeLikes = sanitizePrivacyAudience(raw.whoCanSeeLikes),
+            whoCanComment = sanitizePrivacyAudience(raw.whoCanComment),
+            whoCanSeeFollowing = sanitizePrivacyAudience(raw.whoCanSeeFollowing),
+            whoCanMention = sanitizePrivacyAudience(raw.whoCanMention)
         )
+    }
+
+    fun sanitizeVideoQuality(raw: String?): String {
+        return when (raw?.trim()?.uppercase(Locale.US)) {
+            "HIGH" -> "HIGH"
+            "DATA_SAVER" -> "DATA_SAVER"
+            else -> "AUTO"
+        }
+    }
+
+    fun sanitizePreferredLanguage(raw: String?): String {
+        val allowed = setOf("en", "es", "fr", "de", "pt", "ar", "hi", "ja", "ko", "zh", "sw", "it")
+        val clean = raw?.trim()?.lowercase(Locale.US) ?: return "en"
+        return if (clean in allowed) clean else "en"
+    }
+
+    fun sanitizeTicketCategory(raw: String?): String {
+        val allowed = setOf("BUG", "ACCOUNT", "PRIVACY", "ABUSE", "OTHER")
+        val upper = raw?.trim()?.uppercase(Locale.US) ?: return "BUG"
+        return if (upper in allowed) upper else "OTHER"
+    }
+
+    fun sanitizeTicketSubject(raw: String): String {
+        val strippedTags = htmlTagRegex.replace(raw, "")
+        val sb = StringBuilder()
+        var i = 0
+        var count = 0
+        while (i < strippedTags.length && count < 100) {
+            val cp = strippedTags.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            if (cp != 0x000A && cp != 0x000D && !isUnsafeControlOrBidi(cp)) {
+                sb.appendCodePoint(cp)
+                count += 1
+            }
+            i += charCount
+        }
+        return multiSpaceRegex.replace(sb.toString().trim(), " ")
+    }
+
+    fun sanitizeTicketDescription(raw: String): String {
+        val noCr = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val strippedTags = htmlTagRegex.replace(noCr, "")
+        val sb = StringBuilder()
+        var i = 0
+        var count = 0
+        while (i < strippedTags.length && count < 800) {
+            val cp = strippedTags.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            if (!isUnsafeControlOrBidi(cp)) {
+                sb.appendCodePoint(cp)
+                count += 1
+            }
+            i += charCount
+        }
+        return multiNewlineRegex.replace(sb.toString().trim(), "\n\n")
     }
 
     fun sanitizeThemeId(raw: String?): String {

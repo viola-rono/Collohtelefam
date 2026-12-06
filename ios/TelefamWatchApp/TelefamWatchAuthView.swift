@@ -395,6 +395,15 @@ private struct TelefamWatchComingSoonList: View {
 
     var body: some View {
         List {
+            NavigationLink(TelefamL10n.string("telefam_settings_add_account")) {
+                TelefamWatchAccountsView(viewModel: viewModel, crimson: crimson)
+            }
+            NavigationLink(TelefamL10n.string("telefam_settings_share_profile")) {
+                TelefamWatchShareProfileView(viewModel: viewModel, crimson: crimson)
+            }
+            NavigationLink(TelefamL10n.string("telefam_settings_delete_account")) {
+                TelefamWatchDeleteAccountView(viewModel: viewModel, crimson: crimson)
+            }
             NavigationLink(TelefamL10n.string("telefam_menu_privacy_settings")) {
                 TelefamWatchPrivacySummaryView(viewModel: viewModel, crimson: crimson)
             }
@@ -440,6 +449,188 @@ private struct TelefamWatchComingSoonList: View {
             }
         }
         .navigationTitle(TelefamL10n.string("telefam_brand_title"))
+    }
+}
+
+private struct TelefamWatchAccountsView: View {
+    @ObservedObject var viewModel: TelefamAuthViewModel
+    let crimson: Color
+
+    var body: some View {
+        let activeId = viewModel.session?.userId ?? ""
+        List {
+            ForEach(viewModel.savedAccounts) { account in
+                let isActive = account.userId == activeId
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(account.displayName)
+                        .font(.caption.bold())
+                        .lineLimit(1)
+                    Text("@\(account.username)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if isActive {
+                        Text(TelefamL10n.string("telefam_accounts_active_badge"))
+                            .font(.caption2.bold())
+                            .foregroundStyle(.green)
+                    } else {
+                        HStack(spacing: 8) {
+                            Button(TelefamL10n.string("telefam_accounts_switch")) {
+                                viewModel.requestSwitchAccount(account)
+                            }
+                            .font(.caption2.bold())
+                            .foregroundStyle(crimson)
+
+                            Button(TelefamL10n.string("telefam_remove"), role: .destructive) {
+                                viewModel.removeSavedAccount(userId: account.userId)
+                            }
+                            .font(.caption2)
+                        }
+                    }
+                }
+            }
+
+            Button {
+                viewModel.requestAddAnotherAccount()
+            } label: {
+                HStack(spacing: 6) {
+                    TelefamLucideIconView(kind: .plus, color: crimson)
+                        .frame(width: 12, height: 12)
+                    Text(TelefamL10n.string("telefam_accounts_add_button"))
+                        .font(.caption2.bold())
+                }
+            }
+        }
+        .navigationTitle(TelefamL10n.string("telefam_accounts_saved_title"))
+        .alert(
+            TelefamL10n.string("telefam_accounts_logout_preview_title"),
+            isPresented: $viewModel.showAddAccountLogoutPreview
+        ) {
+            Button(TelefamL10n.string("telefam_cancel"), role: .cancel) {
+                viewModel.dismissAddAccountLogoutPreview()
+            }
+            Button(TelefamL10n.string("telefam_accounts_continue_logout"), role: .destructive) {
+                viewModel.confirmAddAnotherAccount()
+            }
+        } message: {
+            Text(TelefamL10n.string("telefam_accounts_logout_preview_add_body"))
+        }
+        .alert(
+            TelefamL10n.string("telefam_accounts_logout_preview_title"),
+            isPresented: Binding(
+                get: { viewModel.switchAccountPreviewTarget != nil },
+                set: { if !$0 { viewModel.dismissSwitchAccountPreview() } }
+            )
+        ) {
+            Button(TelefamL10n.string("telefam_cancel"), role: .cancel) {
+                viewModel.dismissSwitchAccountPreview()
+            }
+            Button(TelefamL10n.string("telefam_accounts_continue_logout"), role: .destructive) {
+                viewModel.confirmSwitchAccount()
+            }
+        } message: {
+            Text(
+                String(
+                    format: TelefamL10n.string("telefam_accounts_logout_preview_switch_body"),
+                    viewModel.switchAccountPreviewTarget?.displayName ?? ""
+                )
+            )
+        }
+    }
+}
+
+private struct TelefamWatchShareProfileView: View {
+    @ObservedObject var viewModel: TelefamAuthViewModel
+    let crimson: Color
+
+    var body: some View {
+        let username = viewModel.profile?.username.isEmpty == false ? (viewModel.profile?.username ?? "telefam") : "telefam"
+        let displayName = viewModel.profile?.displayName.isEmpty == false ? (viewModel.profile?.displayName ?? "Telefam User") : "Telefam User"
+
+        ScrollView {
+            VStack(spacing: 6) {
+                TelefamWatchOwnerAvatar(
+                    avatarData: viewModel.avatarData,
+                    displayName: displayName,
+                    crimson: crimson,
+                    size: 46
+                )
+                Text(displayName)
+                    .font(.caption.bold())
+                    .multilineTextAlignment(.center)
+                Text("@\(username)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(crimson)
+                Text("https://telefam.app/@\(username)")
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 6)
+        }
+        .navigationTitle(TelefamL10n.string("telefam_settings_share_profile"))
+    }
+}
+
+private struct TelefamWatchDeleteAccountView: View {
+    @ObservedObject var viewModel: TelefamAuthViewModel
+    let crimson: Color
+    @State private var otpInput: String = ""
+    @State private var showConfirm: Bool = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(TelefamL10n.string("telefam_delete_notice_title"))
+                    .font(.caption.bold())
+                    .foregroundStyle(crimson)
+                Text(TelefamL10n.string("telefam_delete_notice_body"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+
+                if viewModel.session?.authMethod == "APPLE" {
+                    Text(TelefamL10n.string("telefam_delete_verify_apple_sub"))
+                        .font(.system(size: 10))
+                } else {
+                    Button {
+                        viewModel.sendDeleteAccountOtp()
+                    } label: {
+                        Text(TelefamL10n.string("telefam_delete_send_otp_btn"))
+                            .font(.caption2.bold())
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(viewModel.isDeleteAccountLoading)
+
+                    if !viewModel.deleteOtpChallengeId.isEmpty {
+                        TextField(
+                            "000000",
+                            text: Binding(
+                                get: { otpInput },
+                                set: { otpInput = String($0.filter(\.isNumber).prefix(6)) }
+                            )
+                        )
+                        .multilineTextAlignment(.center)
+
+                        Button(role: .destructive) {
+                            showConfirm = true
+                        } label: {
+                            Text(TelefamL10n.string("telefam_delete_confirm_btn"))
+                                .font(.caption2.bold())
+                        }
+                        .disabled(otpInput.count != 6 || viewModel.isDeleteAccountLoading)
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+        }
+        .navigationTitle(TelefamL10n.string("telefam_settings_delete_account"))
+        .alert(TelefamL10n.string("telefam_settings_delete_account"), isPresented: $showConfirm) {
+            Button(TelefamL10n.string("telefam_cancel"), role: .cancel) {}
+            Button(TelefamL10n.string("telefam_delete_confirm_btn"), role: .destructive) {
+                viewModel.confirmDeleteAccountWithOtp(otpInput)
+            }
+        } message: {
+            Text(TelefamL10n.string("telefam_delete_notice_body"))
+        }
     }
 }
 

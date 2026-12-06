@@ -150,6 +150,76 @@ interface TelefamAuthApi {
     suspend fun queryStickerCatalog(
         request: TelefamStickerCatalogRequestDto
     ): TelefamResult<TelefamStickerCatalogResponseDto>
+
+    suspend fun fetchNotificationSettings(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamNotificationSettingsDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun updateNotificationSettings(
+        request: TelefamUpdateNotificationsRequestDto
+    ): TelefamResult<TelefamNotificationSettingsDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun fetchContentPreferences(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamContentPreferencesDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun updateContentPreferences(
+        request: TelefamUpdateContentPrefsRequestDto
+    ): TelefamResult<TelefamContentPreferencesDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun fetchPolicyStatus(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamPolicyStatusDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun agreePolicies(
+        request: TelefamAgreePoliciesRequestDto
+    ): TelefamResult<TelefamPolicyStatusDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun listBlockedUsers(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamBlockedUsersResponseDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun submitProblemTicket(
+        request: TelefamSubmitProblemTicketRequestDto
+    ): TelefamResult<TelefamProblemTicketDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun listProblemTickets(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamListProblemTicketsResponseDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun sendPhoneVerifyOtp(
+        request: TelefamPhoneVerifySendRequestDto
+    ): TelefamResult<TelefamSendOtpResponseDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun confirmPhoneVerifyOtp(
+        request: TelefamPhoneVerifyConfirmRequestDto
+    ): TelefamResult<TelefamUserProfileDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun exportAccountData(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamAccountDataExportDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun sendDeleteAccountOtp(
+        request: TelefamDeleteOtpSendRequestDto
+    ): TelefamResult<TelefamSendOtpResponseDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
+
+    suspend fun confirmDeleteAccount(
+        request: TelefamDeleteAccountConfirmRequestDto
+    ): TelefamResult<TelefamDeleteAccountResponseDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
 }
 
 class TelefamEncryptedApiClient(
@@ -472,6 +542,146 @@ class TelefamEncryptedApiClient(
         deviceFpHash = request.deviceFingerprintHash
     )
 
+    override suspend fun fetchNotificationSettings(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamNotificationSettingsDto> = executeEncryptedPost(
+        route = "/api/v1/settings/notifications/get",
+        requestObj = request,
+        requestClass = TelefamGetSettingsRequestDto::class.java,
+        responseClass = TelefamNotificationSettingsDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun updateNotificationSettings(
+        request: TelefamUpdateNotificationsRequestDto
+    ): TelefamResult<TelefamNotificationSettingsDto> = executeEncryptedPost(
+        route = "/api/v1/settings/notifications/update",
+        requestObj = request,
+        requestClass = TelefamUpdateNotificationsRequestDto::class.java,
+        responseClass = TelefamNotificationSettingsDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun fetchContentPreferences(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamContentPreferencesDto> = executeEncryptedPost(
+        route = "/api/v1/settings/content/get",
+        requestObj = request,
+        requestClass = TelefamGetSettingsRequestDto::class.java,
+        responseClass = TelefamContentPreferencesDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun updateContentPreferences(
+        request: TelefamUpdateContentPrefsRequestDto
+    ): TelefamResult<TelefamContentPreferencesDto> = executeEncryptedPost(
+        route = "/api/v1/settings/content/update",
+        requestObj = request,
+        requestClass = TelefamUpdateContentPrefsRequestDto::class.java,
+        responseClass = TelefamContentPreferencesDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun fetchPolicyStatus(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamPolicyStatusDto> = executeEncryptedPost(
+        route = "/api/v1/settings/policies/get",
+        requestObj = request,
+        requestClass = TelefamGetSettingsRequestDto::class.java,
+        responseClass = TelefamPolicyStatusDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun agreePolicies(
+        request: TelefamAgreePoliciesRequestDto
+    ): TelefamResult<TelefamPolicyStatusDto> = executeEncryptedPost(
+        route = "/api/v1/settings/policies/agree",
+        requestObj = request,
+        requestClass = TelefamAgreePoliciesRequestDto::class.java,
+        responseClass = TelefamPolicyStatusDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun listBlockedUsers(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamBlockedUsersResponseDto> = executeEncryptedPost(
+        route = "/api/v1/contacts/blocked/list",
+        requestObj = request,
+        requestClass = TelefamGetSettingsRequestDto::class.java,
+        responseClass = TelefamBlockedUsersResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun submitProblemTicket(
+        request: TelefamSubmitProblemTicketRequestDto
+    ): TelefamResult<TelefamProblemTicketDto> = executeEncryptedPost(
+        route = "/api/v1/tickets/submit",
+        requestObj = request,
+        requestClass = TelefamSubmitProblemTicketRequestDto::class.java,
+        responseClass = TelefamProblemTicketDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun listProblemTickets(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamListProblemTicketsResponseDto> = executeEncryptedPost(
+        route = "/api/v1/tickets/list",
+        requestObj = request,
+        requestClass = TelefamGetSettingsRequestDto::class.java,
+        responseClass = TelefamListProblemTicketsResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun sendPhoneVerifyOtp(
+        request: TelefamPhoneVerifySendRequestDto
+    ): TelefamResult<TelefamSendOtpResponseDto> = executeEncryptedPost(
+        route = "/api/v1/account/phone/verify/send",
+        requestObj = request,
+        requestClass = TelefamPhoneVerifySendRequestDto::class.java,
+        responseClass = TelefamSendOtpResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun confirmPhoneVerifyOtp(
+        request: TelefamPhoneVerifyConfirmRequestDto
+    ): TelefamResult<TelefamUserProfileDto> = executeEncryptedPost(
+        route = "/api/v1/account/phone/verify/confirm",
+        requestObj = request,
+        requestClass = TelefamPhoneVerifyConfirmRequestDto::class.java,
+        responseClass = TelefamUserProfileDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun exportAccountData(
+        request: TelefamGetSettingsRequestDto
+    ): TelefamResult<TelefamAccountDataExportDto> = executeEncryptedPost(
+        route = "/api/v1/account/data/export",
+        requestObj = request,
+        requestClass = TelefamGetSettingsRequestDto::class.java,
+        responseClass = TelefamAccountDataExportDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun sendDeleteAccountOtp(
+        request: TelefamDeleteOtpSendRequestDto
+    ): TelefamResult<TelefamSendOtpResponseDto> = executeEncryptedPost(
+        route = "/api/v1/account/delete/otp/send",
+        requestObj = request,
+        requestClass = TelefamDeleteOtpSendRequestDto::class.java,
+        responseClass = TelefamSendOtpResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
+    override suspend fun confirmDeleteAccount(
+        request: TelefamDeleteAccountConfirmRequestDto
+    ): TelefamResult<TelefamDeleteAccountResponseDto> = executeEncryptedPost(
+        route = "/api/v1/account/delete/confirm",
+        requestObj = request,
+        requestClass = TelefamDeleteAccountConfirmRequestDto::class.java,
+        responseClass = TelefamDeleteAccountResponseDto::class.java,
+        deviceFpHash = request.deviceFingerprintHash
+    )
+
     fun sharedOkHttpClient(): OkHttpClient = okHttp
 
     fun buildWebSocketUrl(): String? {
@@ -612,13 +822,27 @@ class TelefamEncryptedApiClient(
                             )
                         )
                     }
+                    if (serverErr?.code == "PHONE_VERIFICATION_REQUIRED" ||
+                        serverErr?.code == "OWNERSHIP_VERIFICATION_FAILED" ||
+                        serverErr?.code == "ACCOUNT_PURGED"
+                    ) {
+                        return@withContext TelefamResult.Failure(
+                            TelefamApiFailure.ServerCode(
+                                code = serverErr.code,
+                                message = serverErr.message.ifBlank { TelefamErrorMapper.genericErrorMessage(context) }
+                            )
+                        )
+                    }
                     if (response.code == 401) {
                         return@withContext TelefamResult.Failure(
                             TelefamApiFailure.Unauthorized(TelefamErrorMapper.genericErrorMessage(context))
                         )
                     }
                     return@withContext TelefamResult.Failure(
-                        TelefamApiFailure.GenericError(TelefamErrorMapper.genericErrorMessage(context))
+                        TelefamApiFailure.GenericError(
+                            serverErr?.message?.takeIf { it.isNotBlank() }
+                                ?: TelefamErrorMapper.genericErrorMessage(context)
+                        )
                     )
                 }
 

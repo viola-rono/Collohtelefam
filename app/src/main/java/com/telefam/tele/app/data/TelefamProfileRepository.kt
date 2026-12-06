@@ -15,12 +15,14 @@ import com.telefam.tele.app.core.TelefamFingerprintProvider
 import com.telefam.tele.app.data.local.TelefamCachedContactEntity
 import com.telefam.tele.app.data.local.TelefamEncryptedMediaCache
 import com.telefam.tele.app.data.local.TelefamPendingSyncEntity
+import com.telefam.tele.app.data.local.TelefamProblemTicketEntity
 import com.telefam.tele.app.data.local.TelefamProfileDao
 import com.telefam.tele.app.data.local.TelefamProfileEntity
 import com.telefam.tele.app.data.local.TelefamRoomDatabase
 import com.telefam.tele.app.data.local.TelefamUserSettingsEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -81,13 +83,54 @@ data class TelefamPendingPrivacyPayloadDto(
     val copyMessage: String,
     val saveMedia: String,
     val messageRequest: Boolean,
-    val allowCalls: String
+    val allowCalls: String,
+    val privateAccount: Boolean = false,
+    val activityStatus: Boolean = true,
+    val whoCanSeeVideos: String = "ANYONE",
+    val whoCanSeeLikes: String = "ANYONE",
+    val whoCanComment: String = "ANYONE",
+    val whoCanSeeFollowing: String = "ANYONE",
+    val whoCanMention: String = "ANYONE"
 )
 
 @JsonClass(generateAdapter = true)
 data class TelefamPendingAppearancePayloadDto(
     val themeId: String,
     val bubbleColorId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamPendingNotificationsPayloadDto(
+    val pushEnabled: Boolean,
+    val messagePreviews: Boolean,
+    val emailEnabled: Boolean,
+    val smsEnabled: Boolean,
+    val activityAlerts: Boolean,
+    val soundEnabled: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamPendingContentPrefsPayloadDto(
+    val suggestedContent: Boolean,
+    val preferredLanguage: String,
+    val videoQuality: String,
+    val autoplayMedia: Boolean,
+    val dataSaver: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamPendingAgreePoliciesPayloadDto(
+    val tosVersion: String,
+    val privacyVersion: String,
+    val guidelinesVersion: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamPendingSubmitTicketPayloadDto(
+    val localTicketId: String,
+    val category: String,
+    val subject: String,
+    val description: String
 )
 
 data class TelefamCachedProfileState(
@@ -153,6 +196,26 @@ interface TelefamProfileStoreApi {
     suspend fun refreshSettings(userId: String)
     suspend fun updatePrivacyOfflineFirst(userId: String, settings: TelefamPrivacySettingsDto)
     suspend fun updateAppearanceOfflineFirst(userId: String, themeId: String, bubbleColorId: String)
+    fun observeProblemTickets(ownerUserId: String): Flow<List<TelefamProblemTicketDto>> = emptyFlow()
+    suspend fun updateNotificationsOfflineFirst(userId: String, settings: TelefamNotificationSettingsDto) = Unit
+    suspend fun updateContentPreferencesOfflineFirst(userId: String, prefs: TelefamContentPreferencesDto) = Unit
+    suspend fun agreePoliciesOfflineFirst(
+        userId: String,
+        tosVersion: String = "2026.1",
+        privacyVersion: String = "2026.1",
+        guidelinesVersion: String = "2026.1"
+    ) = Unit
+    suspend fun submitProblemTicketOfflineFirst(
+        userId: String,
+        category: String,
+        subject: String,
+        description: String
+    ): TelefamProblemTicketDto? = null
+    suspend fun refreshProblemTickets(userId: String) = Unit
+    suspend fun fetchBlockedUsers(viewerUserId: String): TelefamResult<List<TelefamContactSummaryDto>> =
+        TelefamResult.Success(emptyList())
+    suspend fun exportAccountData(userId: String): TelefamResult<TelefamAccountDataExportDto> =
+        TelefamResult.Failure(TelefamApiFailure.GenericError("Unsupported"))
     suspend fun syncPendingOperations(): Boolean
     suspend fun loadDecryptedMediaBytes(mediaKey: String): ByteArray?
     suspend fun clearProfileCache(userId: String)
@@ -207,6 +270,11 @@ class TelefamProfileRepository(
     private val settingsBundleAdapter = moshi.adapter(TelefamCachedSettingsBundleDto::class.java)
     private val pendingPrivacyAdapter = moshi.adapter(TelefamPendingPrivacyPayloadDto::class.java)
     private val pendingAppearanceAdapter = moshi.adapter(TelefamPendingAppearancePayloadDto::class.java)
+    private val pendingNotificationsAdapter = moshi.adapter(TelefamPendingNotificationsPayloadDto::class.java)
+    private val pendingContentPrefsAdapter = moshi.adapter(TelefamPendingContentPrefsPayloadDto::class.java)
+    private val pendingAgreePoliciesAdapter = moshi.adapter(TelefamPendingAgreePoliciesPayloadDto::class.java)
+    private val pendingSubmitTicketAdapter = moshi.adapter(TelefamPendingSubmitTicketPayloadDto::class.java)
+    private val problemTicketAdapter = moshi.adapter(TelefamProblemTicketDto::class.java)
 
     override fun observeProfile(userId: String): Flow<TelefamCachedProfileState> {
         return combine(
@@ -231,6 +299,13 @@ class TelefamProfileRepository(
     override fun observeSettingsBundle(userId: String): Flow<TelefamCachedSettingsBundleDto> {
         return profileDao.observeSettings(userId).map { entity ->
             entity?.let { decryptSettingsEntity(it) } ?: TelefamCachedSettingsBundleDto()
+        }
+    }
+
+    override fun observeProblemTickets(ownerUserId: String): Flow<List<TelefamProblemTicketDto>> {
+        return profileDao.observeTickets(ownerUserId).map { entities ->
+            entities.mapNotNull { decryptTicketEntity(it) }
+                .sortedByDescending { it.createdAtEpochMs }
         }
     }
 
@@ -259,6 +334,7 @@ class TelefamProfileRepository(
         val pending = profileDao.getPendingOps(session.userId)
         if (existing == null || (pending.isEmpty() && enriched.profileVersion >= existing.profileVersion)) {
             saveEncryptedProfileEntity(enriched, syncStatus = if (pending.isEmpty()) "SYNCED" else "PENDING_SYNC")
+            sessionStorage.updateSavedAccountProfile(session.userId, enriched)
         }
     }
 
@@ -434,6 +510,7 @@ class TelefamProfileRepository(
                 val pending = profileDao.getPendingOps(userId)
                 if (pending.isEmpty()) {
                     saveEncryptedProfileEntity(remote, syncStatus = "SYNCED")
+                    sessionStorage.updateSavedAccountProfile(userId, remote)
                     prefetchRemoteMediaIfMissing(activeSession.sessionToken, fpHash, remote)
                 }
                 TelefamResult.Success(remote)
@@ -716,11 +793,7 @@ class TelefamProfileRepository(
             updatedAtEpochMs = System.currentTimeMillis()
         )
 
-        if (block) {
-            profileDao.deleteCachedContact(viewerUserId, targetUserId)
-        } else {
-            cacheContact(viewerUserId, optimisticTarget, displayOrder = 0)
-        }
+        cacheContact(viewerUserId, optimisticTarget, displayOrder = 0)
         saveEncryptedProfileEntity(optimisticOwner, syncStatus = "PENDING_SYNC")
 
         enqueuePendingSocialOp(
@@ -765,36 +838,44 @@ class TelefamProfileRepository(
         val pending = profileDao.getPendingOps(userId)
         val hasPendingPrivacy = pending.any { it.opType == OP_UPDATE_PRIVACY }
         val hasPendingAppearance = pending.any { it.opType == OP_UPDATE_APPEARANCE }
+        val hasPendingNotifications = pending.any { it.opType == OP_UPDATE_NOTIFICATIONS }
+        val hasPendingContentPrefs = pending.any { it.opType == OP_UPDATE_CONTENT_PREFS }
+        val hasPendingPolicyAgree = pending.any { it.opType == OP_AGREE_POLICIES }
 
         val currentBundle = profileDao.getSettingsOnce(userId)?.let { decryptSettingsEntity(it) }
             ?: TelefamCachedSettingsBundleDto()
 
-        var privacyRes = if (!hasPendingPrivacy) authApi.fetchPrivacySettings(req) else null
-        if (privacyRes is TelefamResult.Failure && privacyRes.error is TelefamApiFailure.Unauthorized) {
-            val refreshed = forceRefreshSession(session.sessionToken)
-            if (refreshed != null) {
-                session = refreshed
-                req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
-                privacyRes = authApi.fetchPrivacySettings(req)
+        suspend fun <T> fetchWithRefresh(call: suspend (TelefamGetSettingsRequestDto) -> TelefamResult<T>): T? {
+            var res = call(req)
+            if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+                val refreshed = forceRefreshSession(session.sessionToken)
+                if (refreshed != null) {
+                    session = refreshed
+                    req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+                    res = call(req)
+                }
             }
+            return (res as? TelefamResult.Success)?.data
         }
-        val fetchedPrivacy = (privacyRes as? TelefamResult.Success)?.data
 
-        var appearanceRes = if (!hasPendingAppearance) authApi.fetchAppearanceSettings(req) else null
-        if (appearanceRes is TelefamResult.Failure && appearanceRes.error is TelefamApiFailure.Unauthorized) {
-            val refreshed = forceRefreshSession(session.sessionToken)
-            if (refreshed != null) {
-                session = refreshed
-                req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
-                appearanceRes = authApi.fetchAppearanceSettings(req)
-            }
-        }
-        val fetchedAppearance = (appearanceRes as? TelefamResult.Success)?.data
+        val fetchedPrivacy = if (!hasPendingPrivacy) fetchWithRefresh { authApi.fetchPrivacySettings(it) } else null
+        val fetchedAppearance = if (!hasPendingAppearance) fetchWithRefresh { authApi.fetchAppearanceSettings(it) } else null
+        val fetchedNotifications = if (!hasPendingNotifications) fetchWithRefresh { authApi.fetchNotificationSettings(it) } else null
+        val fetchedContentPrefs = if (!hasPendingContentPrefs) fetchWithRefresh { authApi.fetchContentPreferences(it) } else null
+        val fetchedPolicyStatus = if (!hasPendingPolicyAgree) fetchWithRefresh { authApi.fetchPolicyStatus(it) } else null
 
-        if (fetchedPrivacy != null || fetchedAppearance != null) {
+        if (fetchedPrivacy != null ||
+            fetchedAppearance != null ||
+            fetchedNotifications != null ||
+            fetchedContentPrefs != null ||
+            fetchedPolicyStatus != null
+        ) {
             val next = currentBundle.copy(
                 privacy = fetchedPrivacy ?: currentBundle.privacy,
-                appearance = fetchedAppearance ?: currentBundle.appearance
+                appearance = fetchedAppearance ?: currentBundle.appearance,
+                notifications = fetchedNotifications ?: currentBundle.notifications,
+                contentPreferences = fetchedContentPrefs ?: currentBundle.contentPreferences,
+                policyStatus = fetchedPolicyStatus ?: currentBundle.policyStatus
             )
             saveEncryptedSettingsBundle(userId, next)
         }
@@ -823,7 +904,14 @@ class TelefamProfileRepository(
             copyMessage = nextPrivacy.copyMessage,
             saveMedia = nextPrivacy.saveMedia,
             messageRequest = nextPrivacy.messageRequest,
-            allowCalls = nextPrivacy.allowCalls
+            allowCalls = nextPrivacy.allowCalls,
+            privateAccount = nextPrivacy.privateAccount,
+            activityStatus = nextPrivacy.activityStatus,
+            whoCanSeeVideos = nextPrivacy.whoCanSeeVideos,
+            whoCanSeeLikes = nextPrivacy.whoCanSeeLikes,
+            whoCanComment = nextPrivacy.whoCanComment,
+            whoCanSeeFollowing = nextPrivacy.whoCanSeeFollowing,
+            whoCanMention = nextPrivacy.whoCanMention
         )
         enqueuePendingSocialOp(
             userId = userId,
@@ -865,6 +953,244 @@ class TelefamProfileRepository(
         )
         if (isNetworkAvailable()) {
             runCatching { syncPendingOperations() }
+        }
+    }
+
+    override suspend fun updateNotificationsOfflineFirst(userId: String, settings: TelefamNotificationSettingsDto) {
+        val currentBundle = profileDao.getSettingsOnce(userId)?.let { decryptSettingsEntity(it) }
+            ?: TelefamCachedSettingsBundleDto()
+        val nextNotif = settings.copy(
+            settingsVersion = currentBundle.notifications.settingsVersion + 1L,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
+        saveEncryptedSettingsBundle(userId, currentBundle.copy(notifications = nextNotif))
+
+        profileDao.getPendingOps(userId)
+            .filter { it.opType == OP_UPDATE_NOTIFICATIONS }
+            .forEach { profileDao.deletePendingOp(it.opId) }
+
+        val payload = TelefamPendingNotificationsPayloadDto(
+            pushEnabled = nextNotif.pushEnabled,
+            messagePreviews = nextNotif.messagePreviews,
+            emailEnabled = nextNotif.emailEnabled,
+            smsEnabled = nextNotif.smsEnabled,
+            activityAlerts = nextNotif.activityAlerts,
+            soundEnabled = nextNotif.soundEnabled
+        )
+        enqueuePendingSocialOp(
+            userId = userId,
+            opPrefix = "notif",
+            opType = OP_UPDATE_NOTIFICATIONS,
+            json = pendingNotificationsAdapter.toJson(payload)
+        )
+        if (isNetworkAvailable()) {
+            runCatching { syncPendingOperations() }
+        }
+    }
+
+    override suspend fun updateContentPreferencesOfflineFirst(userId: String, prefs: TelefamContentPreferencesDto) {
+        val currentBundle = profileDao.getSettingsOnce(userId)?.let { decryptSettingsEntity(it) }
+            ?: TelefamCachedSettingsBundleDto()
+        val cleanLang = TelefamClientProfileSanitizer.sanitizePreferredLanguage(prefs.preferredLanguage)
+        val cleanQuality = TelefamClientProfileSanitizer.sanitizeVideoQuality(prefs.videoQuality)
+        val nextPrefs = prefs.copy(
+            preferredLanguage = cleanLang,
+            videoQuality = cleanQuality,
+            prefsVersion = currentBundle.contentPreferences.prefsVersion + 1L,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
+        saveEncryptedSettingsBundle(userId, currentBundle.copy(contentPreferences = nextPrefs))
+
+        profileDao.getPendingOps(userId)
+            .filter { it.opType == OP_UPDATE_CONTENT_PREFS }
+            .forEach { profileDao.deletePendingOp(it.opId) }
+
+        val payload = TelefamPendingContentPrefsPayloadDto(
+            suggestedContent = nextPrefs.suggestedContent,
+            preferredLanguage = cleanLang,
+            videoQuality = cleanQuality,
+            autoplayMedia = nextPrefs.autoplayMedia,
+            dataSaver = nextPrefs.dataSaver
+        )
+        enqueuePendingSocialOp(
+            userId = userId,
+            opPrefix = "cprefs",
+            opType = OP_UPDATE_CONTENT_PREFS,
+            json = pendingContentPrefsAdapter.toJson(payload)
+        )
+        if (isNetworkAvailable()) {
+            runCatching { syncPendingOperations() }
+        }
+    }
+
+    override suspend fun agreePoliciesOfflineFirst(
+        userId: String,
+        tosVersion: String,
+        privacyVersion: String,
+        guidelinesVersion: String
+    ) {
+        val cleanTos = tosVersion.trim().ifBlank { "2026.1" }.take(32)
+        val cleanPriv = privacyVersion.trim().ifBlank { "2026.1" }.take(32)
+        val cleanGuide = guidelinesVersion.trim().ifBlank { "2026.1" }.take(32)
+        val currentBundle = profileDao.getSettingsOnce(userId)?.let { decryptSettingsEntity(it) }
+            ?: TelefamCachedSettingsBundleDto()
+        val nextPolicy = currentBundle.policyStatus.copy(
+            tosVersion = cleanTos,
+            privacyVersion = cleanPriv,
+            guidelinesVersion = cleanGuide,
+            agreed = true,
+            agreedAtEpochMs = System.currentTimeMillis()
+        )
+        saveEncryptedSettingsBundle(userId, currentBundle.copy(policyStatus = nextPolicy))
+
+        profileDao.getPendingOps(userId)
+            .filter { it.opType == OP_AGREE_POLICIES }
+            .forEach { profileDao.deletePendingOp(it.opId) }
+
+        enqueuePendingSocialOp(
+            userId = userId,
+            opPrefix = "pol",
+            opType = OP_AGREE_POLICIES,
+            json = pendingAgreePoliciesAdapter.toJson(
+                TelefamPendingAgreePoliciesPayloadDto(cleanTos, cleanPriv, cleanGuide)
+            )
+        )
+        if (isNetworkAvailable()) {
+            runCatching { syncPendingOperations() }
+        }
+    }
+
+    override suspend fun submitProblemTicketOfflineFirst(
+        userId: String,
+        category: String,
+        subject: String,
+        description: String
+    ): TelefamProblemTicketDto? {
+        val cleanCat = TelefamClientProfileSanitizer.sanitizeTicketCategory(category)
+        val cleanSubj = TelefamClientProfileSanitizer.sanitizeTicketSubject(subject)
+        val cleanDesc = TelefamClientProfileSanitizer.sanitizeTicketDescription(description)
+        if (cleanSubj.isBlank() || cleanDesc.isBlank()) return null
+
+        val now = System.currentTimeMillis()
+        val localId = "tkt_local_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val localTicket = TelefamProblemTicketDto(
+            ticketId = localId,
+            category = cleanCat,
+            subject = cleanSubj,
+            description = cleanDesc,
+            status = "PENDING_SYNC",
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now
+        )
+        saveEncryptedTicketEntity(userId, localTicket)
+
+        val payload = TelefamPendingSubmitTicketPayloadDto(
+            localTicketId = localId,
+            category = cleanCat,
+            subject = cleanSubj,
+            description = cleanDesc
+        )
+        enqueuePendingSocialOp(
+            userId = userId,
+            opPrefix = "tkt",
+            opType = OP_SUBMIT_TICKET,
+            json = pendingSubmitTicketAdapter.toJson(payload)
+        )
+        if (isNetworkAvailable()) {
+            runCatching { syncPendingOperations() }
+        }
+        return localTicket
+    }
+
+    override suspend fun refreshProblemTickets(userId: String) {
+        if (!isNetworkAvailable()) return
+        var session = ensureValidAccessToken() ?: return
+        val fpHash = deviceFingerprintProvider()
+        var req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+        var res = authApi.listProblemTickets(req)
+        if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(session.sessionToken)
+            if (refreshed != null) {
+                session = refreshed
+                req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+                res = authApi.listProblemTickets(req)
+            }
+        }
+        if (res is TelefamResult.Success) {
+            val entities = res.data.items.map { ticket ->
+                val enc = cipherBox.encrypt(problemTicketAdapter.toJson(ticket).toByteArray(Charsets.UTF_8))
+                TelefamProblemTicketEntity(
+                    ownerUserId = userId,
+                    ticketId = ticket.ticketId,
+                    encryptedTicketJson = enc,
+                    createdAtMs = ticket.createdAtEpochMs
+                )
+            }
+            if (entities.isNotEmpty()) {
+                profileDao.upsertTickets(entities)
+            }
+        }
+    }
+
+    override suspend fun exportAccountData(userId: String): TelefamResult<TelefamAccountDataExportDto> {
+        if (!isNetworkAvailable()) {
+            return TelefamResult.Failure(TelefamApiFailure.NoInternet(noInternetMessageProvider()))
+        }
+        var session = ensureValidAccessToken()
+            ?: return TelefamResult.Failure(TelefamApiFailure.Unauthorized(genericErrorMessageProvider()))
+        val fpHash = deviceFingerprintProvider()
+        var req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+        var res = authApi.exportAccountData(req)
+        if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(session.sessionToken)
+            if (refreshed != null) {
+                session = refreshed
+                req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+                res = authApi.exportAccountData(req)
+            }
+        }
+        return res
+    }
+
+    override suspend fun fetchBlockedUsers(viewerUserId: String): TelefamResult<List<TelefamContactSummaryDto>> {
+        val offlineBlocked = profileDao.getCachedContactsOnce(viewerUserId)
+            .mapNotNull { decryptContactEntity(it) }
+            .filter { it.relation.isBlockedByViewer }
+        if (!isNetworkAvailable()) {
+            return TelefamResult.Success(offlineBlocked)
+        }
+        var session = ensureValidAccessToken() ?: return TelefamResult.Success(offlineBlocked)
+        val fpHash = deviceFingerprintProvider()
+        var req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+        var res = authApi.listBlockedUsers(req)
+        if (res is TelefamResult.Failure && res.error is TelefamApiFailure.Unauthorized) {
+            val refreshed = forceRefreshSession(session.sessionToken)
+            if (refreshed != null) {
+                session = refreshed
+                req = TelefamGetSettingsRequestDto(session.sessionToken, fpHash)
+                res = authApi.listBlockedUsers(req)
+            }
+        }
+        return when (res) {
+            is TelefamResult.Success -> {
+                val remoteIds = res.data.items.map { it.userId }.toSet()
+                offlineBlocked.filter { it.userId !in remoteIds }.forEach { old ->
+                    cacheContact(
+                        viewerUserId = viewerUserId,
+                        summary = old.copy(relation = old.relation.copy(isBlockedByViewer = false)),
+                        displayOrder = 0
+                    )
+                }
+                cacheContacts(viewerUserId, res.data.items, baseOrder = 0)
+                TelefamResult.Success(res.data.items)
+            }
+            is TelefamResult.Failure -> {
+                if (res.error is TelefamApiFailure.NoInternet) {
+                    TelefamResult.Success(offlineBlocked)
+                } else {
+                    res
+                }
+            }
         }
     }
 
@@ -1043,11 +1369,7 @@ class TelefamProfileRepository(
                     when (val res = authApi.setUserBlockState(req)) {
                         is TelefamResult.Success -> {
                             profileDao.deletePendingOp(op.opId)
-                            if (blockOp.block) {
-                                profileDao.deleteCachedContact(op.userId, blockOp.targetUserId)
-                            } else {
-                                cacheContact(op.userId, res.data.targetProfile, displayOrder = 0)
-                            }
+                            cacheContact(op.userId, res.data.targetProfile, displayOrder = 0)
                             mergeServerProfileReplacingPending(op.userId, res.data.ownerProfile)
                         }
                         is TelefamResult.Failure -> {
@@ -1106,7 +1428,14 @@ class TelefamProfileRepository(
                         copyMessage = privOp.copyMessage,
                         saveMedia = privOp.saveMedia,
                         messageRequest = privOp.messageRequest,
-                        allowCalls = privOp.allowCalls
+                        allowCalls = privOp.allowCalls,
+                        privateAccount = privOp.privateAccount,
+                        activityStatus = privOp.activityStatus,
+                        whoCanSeeVideos = privOp.whoCanSeeVideos,
+                        whoCanSeeLikes = privOp.whoCanSeeLikes,
+                        whoCanComment = privOp.whoCanComment,
+                        whoCanSeeFollowing = privOp.whoCanSeeFollowing,
+                        whoCanMention = privOp.whoCanMention
                     )
                     when (val res = authApi.updatePrivacySettings(req)) {
                         is TelefamResult.Success -> {
@@ -1116,12 +1445,20 @@ class TelefamProfileRepository(
                             saveEncryptedSettingsBundle(op.userId, cur.copy(privacy = res.data))
                         }
                         is TelefamResult.Failure -> {
-                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
-                                activeSession = it
-                            })) {
-                                return@withLock false
+                            if (res.error is TelefamApiFailure.ServerCode &&
+                                res.error.code == "PHONE_VERIFICATION_REQUIRED"
+                            ) {
+                                profileDao.deletePendingOp(op.opId)
+                                refreshSettings(op.userId)
+                                allSucceeded = false
+                            } else {
+                                if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
+                                    activeSession = it
+                                })) {
+                                    return@withLock false
+                                }
+                                allSucceeded = false
                             }
-                            allSucceeded = false
                         }
                     }
                 }
@@ -1144,6 +1481,134 @@ class TelefamProfileRepository(
                             val cur = profileDao.getSettingsOnce(op.userId)?.let { decryptSettingsEntity(it) }
                                 ?: TelefamCachedSettingsBundleDto()
                             saveEncryptedSettingsBundle(op.userId, cur.copy(appearance = res.data))
+                        }
+                        is TelefamResult.Failure -> {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
+                                activeSession = it
+                            })) {
+                                return@withLock false
+                            }
+                            allSucceeded = false
+                        }
+                    }
+                }
+
+                OP_UPDATE_NOTIFICATIONS -> {
+                    val notifOp = runCatching { pendingNotificationsAdapter.fromJson(payloadJson) }.getOrNull()
+                    if (notifOp == null) {
+                        profileDao.deletePendingOp(op.opId)
+                        continue
+                    }
+                    val req = TelefamUpdateNotificationsRequestDto(
+                        sessionToken = activeSession.sessionToken,
+                        deviceFingerprintHash = fpHash,
+                        pushEnabled = notifOp.pushEnabled,
+                        messagePreviews = notifOp.messagePreviews,
+                        emailEnabled = notifOp.emailEnabled,
+                        smsEnabled = notifOp.smsEnabled,
+                        activityAlerts = notifOp.activityAlerts,
+                        soundEnabled = notifOp.soundEnabled
+                    )
+                    when (val res = authApi.updateNotificationSettings(req)) {
+                        is TelefamResult.Success -> {
+                            profileDao.deletePendingOp(op.opId)
+                            val cur = profileDao.getSettingsOnce(op.userId)?.let { decryptSettingsEntity(it) }
+                                ?: TelefamCachedSettingsBundleDto()
+                            saveEncryptedSettingsBundle(op.userId, cur.copy(notifications = res.data))
+                        }
+                        is TelefamResult.Failure -> {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
+                                activeSession = it
+                            })) {
+                                return@withLock false
+                            }
+                            allSucceeded = false
+                        }
+                    }
+                }
+
+                OP_UPDATE_CONTENT_PREFS -> {
+                    val prefsOp = runCatching { pendingContentPrefsAdapter.fromJson(payloadJson) }.getOrNull()
+                    if (prefsOp == null) {
+                        profileDao.deletePendingOp(op.opId)
+                        continue
+                    }
+                    val req = TelefamUpdateContentPrefsRequestDto(
+                        sessionToken = activeSession.sessionToken,
+                        deviceFingerprintHash = fpHash,
+                        suggestedContent = prefsOp.suggestedContent,
+                        preferredLanguage = prefsOp.preferredLanguage,
+                        videoQuality = prefsOp.videoQuality,
+                        autoplayMedia = prefsOp.autoplayMedia,
+                        dataSaver = prefsOp.dataSaver
+                    )
+                    when (val res = authApi.updateContentPreferences(req)) {
+                        is TelefamResult.Success -> {
+                            profileDao.deletePendingOp(op.opId)
+                            val cur = profileDao.getSettingsOnce(op.userId)?.let { decryptSettingsEntity(it) }
+                                ?: TelefamCachedSettingsBundleDto()
+                            saveEncryptedSettingsBundle(op.userId, cur.copy(contentPreferences = res.data))
+                        }
+                        is TelefamResult.Failure -> {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
+                                activeSession = it
+                            })) {
+                                return@withLock false
+                            }
+                            allSucceeded = false
+                        }
+                    }
+                }
+
+                OP_AGREE_POLICIES -> {
+                    val polOp = runCatching { pendingAgreePoliciesAdapter.fromJson(payloadJson) }.getOrNull()
+                    if (polOp == null) {
+                        profileDao.deletePendingOp(op.opId)
+                        continue
+                    }
+                    val req = TelefamAgreePoliciesRequestDto(
+                        sessionToken = activeSession.sessionToken,
+                        deviceFingerprintHash = fpHash,
+                        tosVersion = polOp.tosVersion,
+                        privacyVersion = polOp.privacyVersion,
+                        guidelinesVersion = polOp.guidelinesVersion
+                    )
+                    when (val res = authApi.agreePolicies(req)) {
+                        is TelefamResult.Success -> {
+                            profileDao.deletePendingOp(op.opId)
+                            val cur = profileDao.getSettingsOnce(op.userId)?.let { decryptSettingsEntity(it) }
+                                ?: TelefamCachedSettingsBundleDto()
+                            saveEncryptedSettingsBundle(op.userId, cur.copy(policyStatus = res.data))
+                        }
+                        is TelefamResult.Failure -> {
+                            if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
+                                activeSession = it
+                            })) {
+                                return@withLock false
+                            }
+                            allSucceeded = false
+                        }
+                    }
+                }
+
+                OP_SUBMIT_TICKET -> {
+                    val ticketOp = runCatching { pendingSubmitTicketAdapter.fromJson(payloadJson) }.getOrNull()
+                    if (ticketOp == null) {
+                        profileDao.deletePendingOp(op.opId)
+                        continue
+                    }
+                    val req = TelefamSubmitProblemTicketRequestDto(
+                        sessionToken = activeSession.sessionToken,
+                        deviceFingerprintHash = fpHash,
+                        category = ticketOp.category,
+                        subject = ticketOp.subject,
+                        description = ticketOp.description
+                    )
+                    when (val res = authApi.submitProblemTicket(req)) {
+                        is TelefamResult.Success -> {
+                            profileDao.deletePendingOp(op.opId)
+                            profileDao.deleteTicket(op.userId, ticketOp.localTicketId)
+                            saveEncryptedTicketEntity(op.userId, res.data)
                         }
                         is TelefamResult.Failure -> {
                             if (!handlePendingFailure(op, res.error, activeSession.sessionToken, onRefreshSession = {
@@ -1202,11 +1667,27 @@ class TelefamProfileRepository(
     }
 
     override suspend fun clearProfileCache(userId: String) {
+        val removedProfile = profileDao.getProfileOnce(userId)?.let { decryptProfileEntity(it) }
+        val removedMediaIds = buildSet {
+            removedProfile?.avatarMediaId?.let { add(it) }
+            removedProfile?.backgroundMediaIds?.let { addAll(it) }
+        }
         profileDao.deletePendingOpsForUser(userId)
         profileDao.deleteProfile(userId)
         profileDao.deleteCachedContactsForViewer(userId)
         profileDao.deleteSettings(userId)
-        mediaCache.clearAll()
+        profileDao.deleteTicketsForUser(userId)
+        val remainingAccounts = sessionStorage.loadSavedAccounts().filterNot { it.userId == userId }
+        if (remainingAccounts.isEmpty()) {
+            mediaCache.clearNonStickerMedia()
+        } else {
+            val retainedMediaIds = remainingAccounts.mapNotNull { it.avatarMediaId }.toSet()
+            removedMediaIds.filterNot { it in retainedMediaIds }.forEach { mediaKey ->
+                if (!mediaKey.startsWith("stk_")) {
+                    mediaCache.delete(mediaKey)
+                }
+            }
+        }
     }
 
     private suspend fun queryOfflineCachedContacts(
@@ -1324,6 +1805,7 @@ class TelefamProfileRepository(
             serverProfile,
             syncStatus = if (remainingOps.isEmpty()) "SYNCED" else "PENDING_SYNC"
         )
+        sessionStorage.updateSavedAccountProfile(userId, serverProfile)
     }
 
     private suspend fun ensureValidAccessToken(): TelefamAuthSessionResponseDto? {
@@ -1393,6 +1875,23 @@ class TelefamProfileRepository(
         return runCatching { settingsBundleAdapter.fromJson(bytes.toString(Charsets.UTF_8)) }.getOrNull()
     }
 
+    private suspend fun saveEncryptedTicketEntity(ownerUserId: String, ticket: TelefamProblemTicketDto) {
+        val enc = cipherBox.encrypt(problemTicketAdapter.toJson(ticket).toByteArray(Charsets.UTF_8))
+        profileDao.upsertTicket(
+            TelefamProblemTicketEntity(
+                ownerUserId = ownerUserId,
+                ticketId = ticket.ticketId,
+                encryptedTicketJson = enc,
+                createdAtMs = ticket.createdAtEpochMs
+            )
+        )
+    }
+
+    private fun decryptTicketEntity(entity: TelefamProblemTicketEntity): TelefamProblemTicketDto? {
+        val bytes = cipherBox.decrypt(entity.encryptedTicketJson) ?: return null
+        return runCatching { problemTicketAdapter.fromJson(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+    }
+
     companion object {
         const val OP_UPDATE_PROFILE = "UPDATE_PROFILE"
         const val OP_UPLOAD_MEDIA = "UPLOAD_MEDIA"
@@ -1402,6 +1901,10 @@ class TelefamProfileRepository(
         const val OP_REPORT_USER = "REPORT_USER"
         const val OP_UPDATE_PRIVACY = "UPDATE_PRIVACY"
         const val OP_UPDATE_APPEARANCE = "UPDATE_APPEARANCE"
+        const val OP_UPDATE_NOTIFICATIONS = "UPDATE_NOTIFICATIONS"
+        const val OP_UPDATE_CONTENT_PREFS = "UPDATE_CONTENT_PREFS"
+        const val OP_AGREE_POLICIES = "AGREE_POLICIES"
+        const val OP_SUBMIT_TICKET = "SUBMIT_TICKET"
         private const val UNIQUE_SYNC_WORK_NAME = "telefam_profile_background_sync"
         private val processSyncMutex = Mutex()
 

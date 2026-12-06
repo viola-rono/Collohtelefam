@@ -120,6 +120,8 @@ fun TelefamProfileScreen(
     onBackgroundCropped: (slotIndex: Int, TelefamProcessedUploadImage) -> Unit,
     onRemoveBackgroundAt: (index: Int) -> Unit,
     onComingSoon: () -> Unit,
+    onOpenSettings: () -> Unit = onComingSoon,
+    onOpenShareProfile: () -> Unit = onComingSoon,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -200,14 +202,14 @@ fun TelefamProfileScreen(
                         onChangeBackgroundClick = { showBackgroundManager = true },
                         onChangeAvatarClick = ::launchAvatarPicker,
                         onEditProfileClick = { showEditSheet = true },
-                        onSettingsClick = onComingSoon
+                        onSettingsClick = onOpenSettings
                     )
 
                     ProfileIdentityAndStatsSection(
                         profile = effectiveProfile,
                         onFollowersClick = onComingSoon,
                         onFollowingClick = onComingSoon,
-                        onShareProfileClick = onComingSoon
+                        onShareProfileClick = onOpenShareProfile
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))

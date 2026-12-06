@@ -59,6 +59,14 @@ class TelefamEncryptedMediaCache(
         rootDir.listFiles()?.forEach { it.delete() }
     }
 
+    suspend fun clearNonStickerMedia() = withContext(Dispatchers.IO) {
+        rootDir.listFiles()?.forEach { file ->
+            if (!file.name.startsWith("stk_")) {
+                file.delete()
+            }
+        }
+    }
+
     private fun resolveSafeFile(mediaKey: String): File? {
         val candidate = File(rootDir, "$mediaKey.enc").canonicalFile
         val rootCanonical = rootDir.canonicalFile

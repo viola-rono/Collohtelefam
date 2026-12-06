@@ -88,3 +88,11 @@ data class TelefamVerifiedSafetyEntity(
     val encryptedSafetyJson: String,
     val updatedAtMs: Long
 )
+
+@Entity(tableName = "telefam_problem_tickets", primaryKeys = ["ownerUserId", "ticketId"])
+data class TelefamProblemTicketEntity(
+    val ownerUserId: String,
+    val ticketId: String,
+    val encryptedTicketJson: String,
+    val createdAtMs: Long
+)

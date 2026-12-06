@@ -40,6 +40,13 @@ private struct TelefamPendingReportPayloadDto: Codable, Sendable {
     let details: String
 }
 
+private struct TelefamPendingTicketPayloadDto: Codable, Sendable {
+    let localTicketId: String
+    let category: String
+    let subject: String
+    let description: String
+}
+
 private enum TelefamPendingOpKind: String, Codable, Sendable {
     case uploadMedia = "UPLOAD_MEDIA"
     case updateProfile = "UPDATE_PROFILE"
@@ -49,6 +56,10 @@ private enum TelefamPendingOpKind: String, Codable, Sendable {
     case reportUser = "REPORT_USER"
     case updatePrivacy = "UPDATE_PRIVACY"
     case updateAppearance = "UPDATE_APPEARANCE"
+    case updateNotifications = "UPDATE_NOTIFICATIONS"
+    case updateContentPrefs = "UPDATE_CONTENT_PREFS"
+    case agreePolicies = "AGREE_POLICIES"
+    case submitTicket = "SUBMIT_TICKET"
 }
 
 private struct TelefamPendingOpRecord: Codable, Sendable {
@@ -121,8 +132,15 @@ public protocol TelefamProfileStoreApi: Sendable {
 
     func loadCachedSettings(userId: String) async -> TelefamCachedSettingsBundleDto
     func refreshSettings(userId: String) async -> TelefamCachedSettingsBundleDto
-    func updatePrivacyOfflineFirst(userId: String, settings: TelefamPrivacySettingsDto) async -> TelefamPrivacySettingsDto
+    func updatePrivacyOfflineFirst(userId: String, settings: TelefamPrivacySettingsDto) async -> Result<TelefamPrivacySettingsDto, TelefamApiFailure>
     func updateAppearanceOfflineFirst(userId: String, themeId: String, bubbleColorId: String) async -> TelefamAppearanceSettingsDto
+    func updateNotificationsOfflineFirst(userId: String, settings: TelefamNotificationSettingsDto) async -> TelefamNotificationSettingsDto
+    func updateContentPrefsOfflineFirst(userId: String, prefs: TelefamContentPreferencesDto) async -> TelefamContentPreferencesDto
+    func agreePoliciesOfflineFirst(userId: String, tosVersion: String, privacyVersion: String, guidelinesVersion: String) async -> TelefamPolicyStatusDto
+    func loadCachedProblemTickets(userId: String) async -> [TelefamProblemTicketDto]
+    func submitProblemTicketOfflineFirst(userId: String, category: String, subject: String, description: String) async -> TelefamProblemTicketDto
+    func refreshProblemTickets(userId: String) async -> [TelefamProblemTicketDto]
+    func fetchBlockedUsersOfflineFirst(userId: String) async -> [TelefamContactSummaryDto]
 }
 
 public actor TelefamProfileStore: TelefamProfileStoreApi {
@@ -179,9 +197,11 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
 
         let pending = loadPendingOps().filter { $0.userId == session.userId }
         if let existing, !pending.isEmpty || existing.profileVersion > enriched.profileVersion {
+            await sessionStorage.updateSavedAccountProfile(userId: session.userId, profile: existing)
             return existing
         }
         saveEncryptedProfile(enriched)
+        await sessionStorage.updateSavedAccountProfile(userId: session.userId, profile: enriched)
         return enriched
     }
 
@@ -256,7 +276,9 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         if TelefamNetworkMonitor.shared.isConnected {
             _ = await syncPendingOperations()
         }
-        return await loadCachedProfile(userId: userId) ?? current
+        let finalProfile = await loadCachedProfile(userId: userId) ?? current
+        await sessionStorage.updateSavedAccountProfile(userId: userId, profile: finalProfile)
+        return finalProfile
     }
 
     public func stageMediaOfflineFirst(
@@ -322,7 +344,9 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         if TelefamNetworkMonitor.shared.isConnected {
             _ = await syncPendingOperations()
         }
-        return await loadCachedProfile(userId: userId) ?? current
+        let finalProfile = await loadCachedProfile(userId: userId) ?? current
+        await sessionStorage.updateSavedAccountProfile(userId: userId, profile: finalProfile)
+        return finalProfile
     }
 
     public func pullToRefreshProfile(userId: String) async -> Result<TelefamUserProfileDto, TelefamApiFailure> {
@@ -341,6 +365,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
             let pending = loadPendingOps().filter { $0.userId == userId }
             if pending.isEmpty {
                 saveEncryptedProfile(remote)
+                await sessionStorage.updateSavedAccountProfile(userId: userId, profile: remote)
                 await prefetchRemoteMediaIfMissing(sessionToken: activeSession.sessionToken, fpHash: fpHash, profile: remote)
             }
         }
@@ -396,6 +421,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     renameMediaKey(from: mediaOp.localMediaKey, to: serverId)
                     removePendingOp(opId: op.opId)
                     saveEncryptedProfile(uploaded.profile)
+                    await sessionStorage.updateSavedAccountProfile(userId: activeSession.userId, profile: uploaded.profile)
 
                 case .failure(let err):
                     if case .unauthorized = err { return false }
@@ -438,6 +464,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                 case .success(let updated):
                     removePendingOp(opId: op.opId)
                     saveEncryptedProfile(updated)
+                    await sessionStorage.updateSavedAccountProfile(userId: activeSession.userId, profile: updated)
 
                 case .failure(let err):
                     if case .unauthorized = err {
@@ -639,7 +666,14 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                             copyMessage: sanitized.copyMessage,
                             saveMedia: sanitized.saveMedia,
                             messageRequest: sanitized.messageRequest,
-                            allowCalls: sanitized.allowCalls
+                            allowCalls: sanitized.allowCalls,
+                            privateAccount: sanitized.privateAccount,
+                            activityStatus: sanitized.activityStatus,
+                            whoCanSeeVideos: sanitized.whoCanSeeVideos,
+                            whoCanSeeLikes: sanitized.whoCanSeeLikes,
+                            whoCanComment: sanitized.whoCanComment,
+                            whoCanSeeFollowing: sanitized.whoCanSeeFollowing,
+                            whoCanMention: sanitized.whoCanMention
                         )
                     )
                 }
@@ -648,13 +682,15 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                 case .success(let remote):
                     removePendingOp(opId: op.opId)
                     var bundle = readCachedSettingsBundle(userId: activeSession.userId)
-                    bundle.privacy = remote
+                    bundle.privacy = TelefamClientProfileSanitizer.sanitizePrivacySettings(remote)
                     saveCachedSettingsBundle(userId: activeSession.userId, bundle: bundle)
                 case .failure(let err):
                     if case .unauthorized = err {
                         return false
                     } else if case .noInternet = err {
                         return false
+                    } else if case .serverCode(let code, _) = err, code == "PHONE_VERIFICATION_REQUIRED" {
+                        removePendingOp(opId: op.opId)
                     } else {
                         op.attemptCount += 1
                         if op.attemptCount >= 8 {
@@ -711,6 +747,134 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                         }
                     }
                 }
+
+            case .updateNotifications:
+                guard let notif = try? decoder.decode(TelefamNotificationSettingsDto.self, from: op.payloadData) else {
+                    removePendingOp(opId: op.opId)
+                    continue
+                }
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.updateNotificationSettings(
+                        TelefamUpdateNotificationsRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            pushEnabled: notif.pushEnabled,
+                            messagePreviews: notif.messagePreviews,
+                            emailEnabled: notif.emailEnabled,
+                            smsEnabled: notif.smsEnabled,
+                            activityAlerts: notif.activityAlerts,
+                            soundEnabled: notif.soundEnabled
+                        )
+                    )
+                }
+                activeSession = nextSess
+                switch res {
+                case .success(let remote):
+                    removePendingOp(opId: op.opId)
+                    var bundle = readCachedSettingsBundle(userId: activeSession.userId)
+                    bundle.notifications = remote
+                    saveCachedSettingsBundle(userId: activeSession.userId, bundle: bundle)
+                case .failure(let err):
+                    if case .unauthorized = err { return false }
+                    if case .noInternet = err { return false }
+                    op.attemptCount += 1
+                    if op.attemptCount >= 8 { removePendingOp(opId: op.opId) } else { allSucceeded = false }
+                }
+
+            case .updateContentPrefs:
+                guard let prefs = try? decoder.decode(TelefamContentPreferencesDto.self, from: op.payloadData) else {
+                    removePendingOp(opId: op.opId)
+                    continue
+                }
+                let cleanLang = TelefamClientProfileSanitizer.sanitizePreferredLanguage(prefs.preferredLanguage)
+                let cleanQuality = TelefamClientProfileSanitizer.sanitizeVideoQuality(prefs.videoQuality)
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.updateContentPreferences(
+                        TelefamUpdateContentPrefsRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            suggestedContent: prefs.suggestedContent,
+                            preferredLanguage: cleanLang,
+                            videoQuality: cleanQuality,
+                            autoplayMedia: prefs.autoplayMedia,
+                            dataSaver: prefs.dataSaver
+                        )
+                    )
+                }
+                activeSession = nextSess
+                switch res {
+                case .success(let remote):
+                    removePendingOp(opId: op.opId)
+                    var bundle = readCachedSettingsBundle(userId: activeSession.userId)
+                    bundle.contentPreferences = remote
+                    saveCachedSettingsBundle(userId: activeSession.userId, bundle: bundle)
+                case .failure(let err):
+                    if case .unauthorized = err { return false }
+                    if case .noInternet = err { return false }
+                    op.attemptCount += 1
+                    if op.attemptCount >= 8 { removePendingOp(opId: op.opId) } else { allSucceeded = false }
+                }
+
+            case .agreePolicies:
+                guard let reqDto = try? decoder.decode(TelefamPolicyStatusDto.self, from: op.payloadData) else {
+                    removePendingOp(opId: op.opId)
+                    continue
+                }
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.agreePolicies(
+                        TelefamAgreePoliciesRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            tosVersion: reqDto.tosVersion,
+                            privacyVersion: reqDto.privacyVersion,
+                            guidelinesVersion: reqDto.guidelinesVersion
+                        )
+                    )
+                }
+                activeSession = nextSess
+                switch res {
+                case .success(let remote):
+                    removePendingOp(opId: op.opId)
+                    var bundle = readCachedSettingsBundle(userId: activeSession.userId)
+                    bundle.policyStatus = remote
+                    saveCachedSettingsBundle(userId: activeSession.userId, bundle: bundle)
+                case .failure(let err):
+                    if case .unauthorized = err { return false }
+                    if case .noInternet = err { return false }
+                    op.attemptCount += 1
+                    if op.attemptCount >= 8 { removePendingOp(opId: op.opId) } else { allSucceeded = false }
+                }
+
+            case .submitTicket:
+                guard let payload = try? decoder.decode(TelefamPendingTicketPayloadDto.self, from: op.payloadData) else {
+                    removePendingOp(opId: op.opId)
+                    continue
+                }
+                let (nextSess, res) = await withAuthRetry(initialSession: activeSession) { sess in
+                    await authApi.submitProblemTicket(
+                        TelefamSubmitProblemTicketRequestDto(
+                            sessionToken: sess.sessionToken,
+                            deviceFingerprintHash: fpHash,
+                            category: payload.category,
+                            subject: payload.subject,
+                            description: payload.description
+                        )
+                    )
+                }
+                activeSession = nextSess
+                switch res {
+                case .success(let remote):
+                    removePendingOp(opId: op.opId)
+                    var list = readCachedTickets(userId: activeSession.userId)
+                        .filter { $0.ticketId != payload.localTicketId && $0.ticketId != remote.ticketId }
+                    list.insert(remote, at: 0)
+                    saveCachedTickets(userId: activeSession.userId, tickets: list)
+                case .failure(let err):
+                    if case .unauthorized = err { return false }
+                    if case .noInternet = err { return false }
+                    op.attemptCount += 1
+                    if op.attemptCount >= 8 { removePendingOp(opId: op.opId) } else { allSucceeded = false }
+                }
             }
         }
         return allSucceeded
@@ -746,12 +910,37 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
             try? FileManager.default.removeItem(at: baseDir.appendingPathComponent("profile_\(key).enc"))
             try? FileManager.default.removeItem(at: baseDir.appendingPathComponent("contacts_\(key).enc"))
             try? FileManager.default.removeItem(at: baseDir.appendingPathComponent("settings_\(key).enc"))
+            try? FileManager.default.removeItem(at: baseDir.appendingPathComponent("tickets_\(key).enc"))
         }
         let remaining = loadPendingOps().filter { $0.userId != userId }
         savePendingOps(remaining)
+
+        // Retain media files referenced by any remaining saved account on device
+        var referencedMediaKeys = Set<String>()
+        if let baseFiles = try? FileManager.default.contentsOfDirectory(at: baseDir, includingPropertiesForKeys: nil) {
+            for f in baseFiles {
+                let name = f.lastPathComponent
+                if name.hasPrefix("profile_"),
+                   let data = readDecryptedFile(at: f),
+                   let p = try? decoder.decode(TelefamUserProfileDto.self, from: data) {
+                    if let av = p.avatarMediaId { referencedMediaKeys.insert(av) }
+                    for bg in p.backgroundMediaIds { referencedMediaKeys.insert(bg) }
+                } else if name.hasPrefix("contacts_"),
+                          let data = readDecryptedFile(at: f),
+                          let list = try? decoder.decode([TelefamContactSummaryDto].self, from: data) {
+                    for c in list {
+                        if let av = c.avatarMediaId { referencedMediaKeys.insert(av) }
+                        for bg in c.backgroundMediaIds { referencedMediaKeys.insert(bg) }
+                    }
+                }
+            }
+        }
         if let files = try? FileManager.default.contentsOfDirectory(at: mediaDir, includingPropertiesForKeys: nil) {
             for f in files {
-                try? FileManager.default.removeItem(at: f)
+                let keyName = f.deletingPathExtension().lastPathComponent
+                if !referencedMediaKeys.contains(keyName) {
+                    try? FileManager.default.removeItem(at: f)
+                }
             }
         }
     }
@@ -1154,6 +1343,9 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         let pending = loadPendingOps().filter { $0.userId == userId }
         let hasPendingPrivacy = pending.contains { $0.kind == .updatePrivacy }
         let hasPendingAppearance = pending.contains { $0.kind == .updateAppearance }
+        let hasPendingNotifications = pending.contains { $0.kind == .updateNotifications }
+        let hasPendingContentPrefs = pending.contains { $0.kind == .updateContentPrefs }
+        let hasPendingPolicies = pending.contains { $0.kind == .agreePolicies }
         let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
         var activeSession = initialSession
 
@@ -1174,7 +1366,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
             }
         }
         if !hasPendingAppearance {
-            let (_, appRes) = await withAuthRetry(initialSession: activeSession) { sess in
+            let (nextSess, appRes) = await withAuthRetry(initialSession: activeSession) { sess in
                 await authApi.fetchAppearanceSettings(
                     TelefamGetSettingsRequestDto(
                         sessionToken: sess.sessionToken,
@@ -1182,6 +1374,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     )
                 )
             }
+            activeSession = nextSess
             if case .success(let remoteApp) = appRes {
                 current.appearance = TelefamAppearanceSettingsDto(
                     themeId: TelefamClientProfileSanitizer.sanitizeThemeId(remoteApp.themeId),
@@ -1189,6 +1382,58 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                     appearanceVersion: remoteApp.appearanceVersion,
                     updatedAtEpochMs: remoteApp.updatedAtEpochMs
                 )
+                changed = true
+            }
+        }
+        if !hasPendingNotifications {
+            let (nextSess, notifRes) = await withAuthRetry(initialSession: activeSession) { sess in
+                await authApi.fetchNotificationSettings(
+                    TelefamGetSettingsRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash
+                    )
+                )
+            }
+            activeSession = nextSess
+            if case .success(let remoteNotif) = notifRes {
+                current.notifications = remoteNotif
+                changed = true
+            }
+        }
+        if !hasPendingContentPrefs {
+            let (nextSess, cprefRes) = await withAuthRetry(initialSession: activeSession) { sess in
+                await authApi.fetchContentPreferences(
+                    TelefamGetSettingsRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash
+                    )
+                )
+            }
+            activeSession = nextSess
+            if case .success(let remoteCprefs) = cprefRes {
+                current.contentPreferences = TelefamContentPreferencesDto(
+                    suggestedContent: remoteCprefs.suggestedContent,
+                    preferredLanguage: TelefamClientProfileSanitizer.sanitizePreferredLanguage(remoteCprefs.preferredLanguage),
+                    videoQuality: TelefamClientProfileSanitizer.sanitizeVideoQuality(remoteCprefs.videoQuality),
+                    autoplayMedia: remoteCprefs.autoplayMedia,
+                    dataSaver: remoteCprefs.dataSaver,
+                    prefsVersion: remoteCprefs.prefsVersion,
+                    updatedAtEpochMs: remoteCprefs.updatedAtEpochMs
+                )
+                changed = true
+            }
+        }
+        if !hasPendingPolicies {
+            let (_, polRes) = await withAuthRetry(initialSession: activeSession) { sess in
+                await authApi.fetchPolicyStatus(
+                    TelefamGetSettingsRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash
+                    )
+                )
+            }
+            if case .success(let remotePol) = polRes {
+                current.policyStatus = remotePol
                 changed = true
             }
         }
@@ -1201,14 +1446,64 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
     public func updatePrivacyOfflineFirst(
         userId: String,
         settings: TelefamPrivacySettingsDto
-    ) async -> TelefamPrivacySettingsDto {
+    ) async -> Result<TelefamPrivacySettingsDto, TelefamApiFailure> {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         var sanitized = TelefamClientProfileSanitizer.sanitizePrivacySettings(settings)
         sanitized.updatedAtEpochMs = nowMs
 
         var bundle = readCachedSettingsBundle(userId: userId)
+        let previousPrivacy = bundle.privacy
         bundle.privacy = sanitized
         saveCachedSettingsBundle(userId: userId, bundle: bundle)
+
+        if TelefamNetworkMonitor.shared.isConnected,
+           let initialSession = await ensureValidAccessToken() {
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+                await authApi.updatePrivacySettings(
+                    TelefamUpdatePrivacyRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash,
+                        whoCanScreenshot: sanitized.whoCanScreenshot,
+                        onlineIndicators: sanitized.onlineIndicators,
+                        typingIndicators: sanitized.typingIndicators,
+                        readReceipt: sanitized.readReceipt,
+                        forwardMessage: sanitized.forwardMessage,
+                        copyMessage: sanitized.copyMessage,
+                        saveMedia: sanitized.saveMedia,
+                        messageRequest: sanitized.messageRequest,
+                        allowCalls: sanitized.allowCalls,
+                        privateAccount: sanitized.privateAccount,
+                        activityStatus: sanitized.activityStatus,
+                        whoCanSeeVideos: sanitized.whoCanSeeVideos,
+                        whoCanSeeLikes: sanitized.whoCanSeeLikes,
+                        whoCanComment: sanitized.whoCanComment,
+                        whoCanSeeFollowing: sanitized.whoCanSeeFollowing,
+                        whoCanMention: sanitized.whoCanMention
+                    )
+                )
+            }
+            switch res {
+            case .success(let remote):
+                let cleanRemote = TelefamClientProfileSanitizer.sanitizePrivacySettings(remote)
+                var freshBundle = readCachedSettingsBundle(userId: userId)
+                freshBundle.privacy = cleanRemote
+                saveCachedSettingsBundle(userId: userId, bundle: freshBundle)
+                let filtered = loadPendingOps().filter { !($0.userId == userId && $0.kind == .updatePrivacy) }
+                savePendingOps(filtered)
+                return .success(cleanRemote)
+
+            case .failure(let err):
+                if case .serverCode(let code, let msg) = err, code == "PHONE_VERIFICATION_REQUIRED" {
+                    var reverted = readCachedSettingsBundle(userId: userId)
+                    reverted.privacy = previousPrivacy
+                    saveCachedSettingsBundle(userId: userId, bundle: reverted)
+                    let filtered = loadPendingOps().filter { !($0.userId == userId && $0.kind == .updatePrivacy) }
+                    savePendingOps(filtered)
+                    return .failure(.serverCode(code: code, message: msg))
+                }
+            }
+        }
 
         if let data = try? encoder.encode(sanitized) {
             let filtered = loadPendingOps().filter { !($0.userId == userId && $0.kind == .updatePrivacy) }
@@ -1222,11 +1517,7 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                 attemptCount: 0
             ))
         }
-
-        if TelefamNetworkMonitor.shared.isConnected {
-            _ = await syncPendingOperations()
-        }
-        return readCachedSettingsBundle(userId: userId).privacy
+        return .success(readCachedSettingsBundle(userId: userId).privacy)
     }
 
     public func updateAppearanceOfflineFirst(
@@ -1266,6 +1557,237 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
         return readCachedSettingsBundle(userId: userId).appearance
     }
 
+    public func updateNotificationsOfflineFirst(
+        userId: String,
+        settings: TelefamNotificationSettingsDto
+    ) async -> TelefamNotificationSettingsDto {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var updated = settings
+        updated.updatedAtEpochMs = nowMs
+        var bundle = readCachedSettingsBundle(userId: userId)
+        bundle.notifications = updated
+        saveCachedSettingsBundle(userId: userId, bundle: bundle)
+
+        if let data = try? encoder.encode(updated) {
+            let filtered = loadPendingOps().filter { !($0.userId == userId && $0.kind == .updateNotifications) }
+            savePendingOps(filtered)
+            appendPendingOp(TelefamPendingOpRecord(
+                opId: "notifs_\(userId)",
+                userId: userId,
+                kind: .updateNotifications,
+                payloadData: data,
+                createdAtMs: nowMs,
+                attemptCount: 0
+            ))
+        }
+        if TelefamNetworkMonitor.shared.isConnected {
+            _ = await syncPendingOperations()
+        }
+        return readCachedSettingsBundle(userId: userId).notifications
+    }
+
+    public func updateContentPrefsOfflineFirst(
+        userId: String,
+        prefs: TelefamContentPreferencesDto
+    ) async -> TelefamContentPreferencesDto {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var sanitized = prefs
+        sanitized.preferredLanguage = TelefamClientProfileSanitizer.sanitizePreferredLanguage(prefs.preferredLanguage)
+        sanitized.videoQuality = TelefamClientProfileSanitizer.sanitizeVideoQuality(prefs.videoQuality)
+        sanitized.updatedAtEpochMs = nowMs
+
+        var bundle = readCachedSettingsBundle(userId: userId)
+        bundle.contentPreferences = sanitized
+        saveCachedSettingsBundle(userId: userId, bundle: bundle)
+
+        if let data = try? encoder.encode(sanitized) {
+            let filtered = loadPendingOps().filter { !($0.userId == userId && $0.kind == .updateContentPrefs) }
+            savePendingOps(filtered)
+            appendPendingOp(TelefamPendingOpRecord(
+                opId: "cprefs_\(userId)",
+                userId: userId,
+                kind: .updateContentPrefs,
+                payloadData: data,
+                createdAtMs: nowMs,
+                attemptCount: 0
+            ))
+        }
+        if TelefamNetworkMonitor.shared.isConnected {
+            _ = await syncPendingOperations()
+        }
+        return readCachedSettingsBundle(userId: userId).contentPreferences
+    }
+
+    public func agreePoliciesOfflineFirst(
+        userId: String,
+        tosVersion: String,
+        privacyVersion: String,
+        guidelinesVersion: String
+    ) async -> TelefamPolicyStatusDto {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let optimistic = TelefamPolicyStatusDto(
+            tosVersion: tosVersion,
+            privacyVersion: privacyVersion,
+            guidelinesVersion: guidelinesVersion,
+            agreed: true,
+            agreedAtEpochMs: nowMs
+        )
+        var bundle = readCachedSettingsBundle(userId: userId)
+        bundle.policyStatus = optimistic
+        saveCachedSettingsBundle(userId: userId, bundle: bundle)
+
+        if let data = try? encoder.encode(optimistic) {
+            let filtered = loadPendingOps().filter { !($0.userId == userId && $0.kind == .agreePolicies) }
+            savePendingOps(filtered)
+            appendPendingOp(TelefamPendingOpRecord(
+                opId: "policy_\(userId)",
+                userId: userId,
+                kind: .agreePolicies,
+                payloadData: data,
+                createdAtMs: nowMs,
+                attemptCount: 0
+            ))
+        }
+        if TelefamNetworkMonitor.shared.isConnected {
+            _ = await syncPendingOperations()
+        }
+        return readCachedSettingsBundle(userId: userId).policyStatus
+    }
+
+    public func loadCachedProblemTickets(userId: String) async -> [TelefamProblemTicketDto] {
+        readCachedTickets(userId: userId)
+    }
+
+    public func submitProblemTicketOfflineFirst(
+        userId: String,
+        category: String,
+        subject: String,
+        description: String
+    ) async -> TelefamProblemTicketDto {
+        let cleanCat = TelefamClientProfileSanitizer.sanitizeTicketCategory(category)
+        let cleanSub = TelefamClientProfileSanitizer.sanitizeTicketSubject(subject)
+        let cleanDesc = TelefamClientProfileSanitizer.sanitizeTicketDescription(description)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        if TelefamNetworkMonitor.shared.isConnected,
+           let initialSession = await ensureValidAccessToken() {
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+                await authApi.submitProblemTicket(
+                    TelefamSubmitProblemTicketRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash,
+                        category: cleanCat,
+                        subject: cleanSub,
+                        description: cleanDesc
+                    )
+                )
+            }
+            if case .success(let remote) = res {
+                var list = readCachedTickets(userId: userId).filter { $0.ticketId != remote.ticketId }
+                list.insert(remote, at: 0)
+                saveCachedTickets(userId: userId, tickets: list)
+                return remote
+            }
+        }
+
+        let localId = "local_tkt_\(UUID().uuidString.prefix(12).lowercased())"
+        let localTicket = TelefamProblemTicketDto(
+            ticketId: localId,
+            category: cleanCat,
+            subject: cleanSub,
+            description: cleanDesc,
+            status: "PENDING_SYNC",
+            createdAtEpochMs: nowMs,
+            updatedAtEpochMs: nowMs
+        )
+        var list = readCachedTickets(userId: userId)
+        list.insert(localTicket, at: 0)
+        saveCachedTickets(userId: userId, tickets: list)
+
+        if let data = try? encoder.encode(TelefamPendingTicketPayloadDto(
+            localTicketId: localId,
+            category: cleanCat,
+            subject: cleanSub,
+            description: cleanDesc
+        )) {
+            appendPendingOp(TelefamPendingOpRecord(
+                opId: "tkt_\(localId)",
+                userId: userId,
+                kind: .submitTicket,
+                payloadData: data,
+                createdAtMs: nowMs,
+                attemptCount: 0
+            ))
+        }
+        return localTicket
+    }
+
+    public func refreshProblemTickets(userId: String) async -> [TelefamProblemTicketDto] {
+        _ = await syncPendingOperations()
+        guard TelefamNetworkMonitor.shared.isConnected,
+              let initialSession = await ensureValidAccessToken() else {
+            return readCachedTickets(userId: userId)
+        }
+        let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+        let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+            await authApi.listProblemTickets(
+                TelefamGetSettingsRequestDto(
+                    sessionToken: sess.sessionToken,
+                    deviceFingerprintHash: fpHash
+                )
+            )
+        }
+        if case .success(let resp) = res {
+            let pendingLocal = readCachedTickets(userId: userId).filter { $0.status == "PENDING_SYNC" }
+            let remoteIds = Set(resp.items.map(\.ticketId))
+            let combined = (pendingLocal.filter { !remoteIds.contains($0.ticketId) } + resp.items)
+                .sorted { $0.createdAtEpochMs > $1.createdAtEpochMs }
+            saveCachedTickets(userId: userId, tickets: combined)
+            return combined
+        }
+        return readCachedTickets(userId: userId)
+    }
+
+    public func fetchBlockedUsersOfflineFirst(userId: String) async -> [TelefamContactSummaryDto] {
+        if TelefamNetworkMonitor.shared.isConnected,
+           let initialSession = await ensureValidAccessToken() {
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let (_, res) = await withAuthRetry(initialSession: initialSession) { sess in
+                await authApi.listBlockedUsers(
+                    TelefamGetSettingsRequestDto(
+                        sessionToken: sess.sessionToken,
+                        deviceFingerprintHash: fpHash
+                    )
+                )
+            }
+            if case .success(let resp) = res {
+                return resp.items
+            }
+        }
+        return readCachedContacts(viewerUserId: userId).filter { $0.relation.isBlockedByViewer }
+    }
+
+    private func ticketsFileUrl(userId: String) -> URL? {
+        guard let key = sanitizeFileKey(userId) else { return nil }
+        return baseDir.appendingPathComponent("tickets_\(key).enc")
+    }
+
+    private func readCachedTickets(userId: String) -> [TelefamProblemTicketDto] {
+        guard let url = ticketsFileUrl(userId: userId),
+              let data = readDecryptedFile(at: url),
+              let list = try? decoder.decode([TelefamProblemTicketDto].self, from: data) else {
+            return []
+        }
+        return list.sorted { $0.createdAtEpochMs > $1.createdAtEpochMs }
+    }
+
+    private func saveCachedTickets(userId: String, tickets: [TelefamProblemTicketDto]) {
+        guard let url = ticketsFileUrl(userId: userId),
+              let data = try? encoder.encode(tickets) else { return }
+        writeEncryptedFile(data, to: url)
+    }
+
     private func settingsFileUrl(userId: String) -> URL? {
         guard let key = sanitizeFileKey(userId) else { return nil }
         return baseDir.appendingPathComponent("settings_\(key).enc")
@@ -1284,7 +1806,18 @@ public actor TelefamProfileStore: TelefamProfileStoreApi {
                 bubbleColorId: TelefamClientProfileSanitizer.sanitizeBubbleColorId(bundle.appearance.bubbleColorId),
                 appearanceVersion: bundle.appearance.appearanceVersion,
                 updatedAtEpochMs: bundle.appearance.updatedAtEpochMs
-            )
+            ),
+            notifications: bundle.notifications,
+            contentPreferences: TelefamContentPreferencesDto(
+                suggestedContent: bundle.contentPreferences.suggestedContent,
+                preferredLanguage: TelefamClientProfileSanitizer.sanitizePreferredLanguage(bundle.contentPreferences.preferredLanguage),
+                videoQuality: TelefamClientProfileSanitizer.sanitizeVideoQuality(bundle.contentPreferences.videoQuality),
+                autoplayMedia: bundle.contentPreferences.autoplayMedia,
+                dataSaver: bundle.contentPreferences.dataSaver,
+                prefsVersion: bundle.contentPreferences.prefsVersion,
+                updatedAtEpochMs: bundle.contentPreferences.updatedAtEpochMs
+            ),
+            policyStatus: bundle.policyStatus
         )
     }
 

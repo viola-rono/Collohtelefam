@@ -267,9 +267,10 @@ struct TelefamProfileView: View {
 
                 profileActionPill(
                     icon: .settings,
-                    title: TelefamL10n.string("telefam_profile_settings"),
-                    action: onComingSoon
-                )
+                    title: TelefamL10n.string("telefam_profile_settings")
+                ) {
+                    viewModel.openHomeOverlay(.settingsHome)
+                }
             }
             .padding(.top, bannerHeight + 12)
             .padding(.horizontal, 16)
@@ -424,7 +425,9 @@ struct TelefamProfileView: View {
                 }
                 Spacer(minLength: 8)
 
-                Button(action: onComingSoon) {
+                Button {
+                    viewModel.openHomeOverlay(.settingsShareProfile)
+                } label: {
                     HStack(spacing: 8) {
                         TelefamLucideIconView(kind: .share2, color: .white)
                             .frame(width: 17, height: 17)

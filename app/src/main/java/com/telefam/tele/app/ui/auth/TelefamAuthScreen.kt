@@ -35,9 +35,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,10 +74,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.telefam.tele.app.R
 import com.telefam.tele.app.data.TelefamAuthSessionResponseDto
 import com.telefam.tele.app.data.TelefamCountry
+import com.telefam.tele.app.data.TelefamSavedAccountSummaryDto
 import com.telefam.tele.app.ui.components.TelefamBottomWave
 import com.telefam.tele.app.ui.components.TelefamCountryPickerSheet
 import com.telefam.tele.app.ui.components.TelefamEmeraldFrameCard
 import com.telefam.tele.app.ui.components.TelefamGoogleButton
+import com.telefam.tele.app.ui.components.TelefamLucideIcons
 import com.telefam.tele.app.ui.components.TelefamPaperPlaneLogo
 import com.telefam.tele.app.ui.components.TelefamPrimaryButton
 import com.telefam.tele.app.ui.components.TelefamTopWave
@@ -105,7 +104,10 @@ fun TelefamAuthRoute(
         onVerifyOtp = viewModel::verifyOtp,
         onResendOtp = viewModel::resendOtp,
         onChangePhoneNumber = viewModel::returnToPhoneEntry,
-        onSignOut = viewModel::signOut
+        onSignOut = viewModel::signOut,
+        onSwitchToSavedAccount = viewModel::switchToSavedAccountDirectly,
+        onCancelAddAccount = viewModel::cancelAddAnotherAccount,
+        onDismissAccountNotices = viewModel::dismissAccountNotices
     )
 }
 
@@ -120,7 +122,10 @@ fun TelefamAuthScreen(
     onVerifyOtp: () -> Unit,
     onResendOtp: () -> Unit,
     onChangePhoneNumber: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onSwitchToSavedAccount: (TelefamSavedAccountSummaryDto) -> Unit = {},
+    onCancelAddAccount: () -> Unit = {},
+    onDismissAccountNotices: () -> Unit = {}
 ) {
     val colors = LocalTelefamColors.current
     var showCountryPicker by remember { mutableStateOf(false) }
@@ -216,7 +221,10 @@ fun TelefamAuthScreen(
                                         onOpenCountryPicker = { showCountryPicker = true },
                                         onPhoneChanged = onPhoneChanged,
                                         onSendOtp = onSendOtp,
-                                        onContinueWithGoogle = onContinueWithGoogle
+                                        onContinueWithGoogle = onContinueWithGoogle,
+                                        onSwitchToSavedAccount = onSwitchToSavedAccount,
+                                        onCancelAddAccount = onCancelAddAccount,
+                                        onDismissAccountNotices = onDismissAccountNotices
                                     )
                                 }
 
@@ -262,7 +270,10 @@ private fun PhoneEntryCardBody(
     onOpenCountryPicker: () -> Unit,
     onPhoneChanged: (String) -> Unit,
     onSendOtp: () -> Unit,
-    onContinueWithGoogle: () -> Unit
+    onContinueWithGoogle: () -> Unit,
+    onSwitchToSavedAccount: (TelefamSavedAccountSummaryDto) -> Unit,
+    onCancelAddAccount: () -> Unit,
+    onDismissAccountNotices: () -> Unit
 ) {
     val colors = LocalTelefamColors.current
 
@@ -272,6 +283,49 @@ private fun PhoneEntryCardBody(
             .padding(top = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (uiState.isAddingAccountMode && uiState.savedAccounts.isNotEmpty()) {
+            OutlinedButton(
+                onClick = onCancelAddAccount,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, colors.dividerColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .testTag("cancel_add_account_button")
+            ) {
+                Icon(
+                    imageVector = TelefamLucideIcons.ChevronLeft,
+                    contentDescription = null,
+                    tint = colors.headingCrimson,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.telefam_accounts_saved_title),
+                    color = colors.headingCrimson
+                )
+            }
+        }
+
+        if (uiState.accountDeletionScheduledUntilMs != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .clickable(onClick = onDismissAccountNotices)
+                    .testTag("deletion_scheduled_banner"),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.errorSurface
+            ) {
+                Text(
+                    text = stringResource(R.string.telefam_account_deletion_scheduled_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.errorText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         Text(
             text = stringResource(R.string.telefam_phone_heading),
             style = MaterialTheme.typography.headlineSmall.copy(
@@ -338,10 +392,10 @@ private fun PhoneEntryCardBody(
                     color = colors.textPrimary
                 )
                 Icon(
-                    imageVector = Icons.Rounded.ArrowDropDown,
+                    imageVector = TelefamLucideIcons.ChevronDown,
                     contentDescription = stringResource(R.string.telefam_cd_country_selector),
                     tint = colors.textPrimary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
@@ -441,6 +495,57 @@ private fun PhoneEntryCardBody(
             googleIconDescription = stringResource(R.string.telefam_cd_google_icon),
             onClick = onContinueWithGoogle
         )
+
+        if (uiState.savedAccounts.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = colors.dividerColor)
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.telefam_accounts_saved_title),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                uiState.savedAccounts.forEach { acct ->
+                    Surface(
+                        onClick = { onSwitchToSavedAccount(acct) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.inputSurface,
+                        border = BorderStroke(1.dp, colors.dividerColor),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_saved_account_${acct.userId}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = acct.displayName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "@${acct.username} • ${acct.displayIdentifier}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textHint
+                                )
+                            }
+                            Icon(
+                                imageVector = TelefamLucideIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.headingCrimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -681,7 +786,7 @@ private fun AuthenticatedCardBody(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
-            imageVector = Icons.Rounded.VerifiedUser,
+            imageVector = TelefamLucideIcons.ShieldCheck,
             contentDescription = stringResource(R.string.telefam_cd_shield),
             tint = colors.inputGreenBorder,
             modifier = Modifier.size(48.dp)

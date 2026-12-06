@@ -17,9 +17,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TelefamChatConversationEntity::class,
         TelefamChatMessageEntity::class,
         TelefamCachedStickerEntity::class,
-        TelefamVerifiedSafetyEntity::class
+        TelefamVerifiedSafetyEntity::class,
+        TelefamProblemTicketEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class TelefamRoomDatabase : RoomDatabase() {
@@ -133,6 +134,22 @@ abstract class TelefamRoomDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `telefam_problem_tickets` (
+                        `ownerUserId` TEXT NOT NULL,
+                        `ticketId` TEXT NOT NULL,
+                        `encryptedTicketJson` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`ownerUserId`, `ticketId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): TelefamRoomDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -140,7 +157,7 @@ abstract class TelefamRoomDatabase : RoomDatabase() {
                     TelefamRoomDatabase::class.java,
                     "telefam_encrypted_profile.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { instance = it }

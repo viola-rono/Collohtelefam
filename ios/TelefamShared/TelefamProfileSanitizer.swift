@@ -180,7 +180,14 @@ public enum TelefamClientProfileSanitizer {
 
     public static func sanitizePrivacyAudience(_ raw: String?) -> String {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? "ANYONE"
-        return trimmed == "NOBODY" ? "NOBODY" : "ANYONE"
+        switch trimmed {
+        case "NOBODY":
+            return "NOBODY"
+        case "CONTACTS":
+            return "CONTACTS"
+        default:
+            return "ANYONE"
+        }
     }
 
     public static func sanitizePrivacySettings(_ settings: TelefamPrivacySettingsDto) -> TelefamPrivacySettingsDto {
@@ -194,9 +201,81 @@ public enum TelefamClientProfileSanitizer {
             saveMedia: sanitizePrivacyAudience(settings.saveMedia),
             messageRequest: settings.messageRequest,
             allowCalls: sanitizePrivacyAudience(settings.allowCalls),
+            privateAccount: settings.privateAccount,
+            activityStatus: settings.activityStatus,
+            whoCanSeeVideos: sanitizePrivacyAudience(settings.whoCanSeeVideos),
+            whoCanSeeLikes: sanitizePrivacyAudience(settings.whoCanSeeLikes),
+            whoCanComment: sanitizePrivacyAudience(settings.whoCanComment),
+            whoCanSeeFollowing: sanitizePrivacyAudience(settings.whoCanSeeFollowing),
+            whoCanMention: sanitizePrivacyAudience(settings.whoCanMention),
             settingsVersion: settings.settingsVersion,
             updatedAtEpochMs: settings.updatedAtEpochMs
         )
+    }
+
+    public static func sanitizeVideoQuality(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? "AUTO"
+        switch trimmed {
+        case "HIGH", "DATA_SAVER":
+            return trimmed
+        default:
+            return "AUTO"
+        }
+    }
+
+    public static func sanitizePreferredLanguage(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "en"
+        switch trimmed {
+        case "en", "es", "fr", "de", "ar", "hi", "pt", "zh", "it":
+            return trimmed
+        default:
+            return "en"
+        }
+    }
+
+    public static func sanitizeTicketCategory(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? "BUG"
+        switch trimmed {
+        case "BUG", "ACCOUNT", "PRIVACY", "ABUSE", "FEATURE", "OTHER":
+            return trimmed
+        default:
+            return "OTHER"
+        }
+    }
+
+    public static func sanitizeTicketSubject(_ raw: String) -> String {
+        let stripped = stripHtmlTags(raw)
+        var scalars = String.UnicodeScalarView()
+        var count = 0
+        for scalar in stripped.unicodeScalars {
+            if count >= 120 { break }
+            if scalar.value != 0x000A && scalar.value != 0x000D && !isUnsafeControlOrBidi(scalar) {
+                scalars.append(scalar)
+                count += 1
+            }
+        }
+        return String(scalars)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression)
+    }
+
+    public static func sanitizeTicketDescription(_ raw: String) -> String {
+        let normalizedNewlines = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let stripped = stripHtmlTags(normalizedNewlines)
+        var scalars = String.UnicodeScalarView()
+        var count = 0
+        for scalar in stripped.unicodeScalars {
+            if count >= 1000 { break }
+            if !isUnsafeControlOrBidi(scalar) {
+                scalars.append(scalar)
+                count += 1
+            }
+        }
+        return String(scalars)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\n{4,}", with: "\n\n\n", options: .regularExpression)
     }
 
     public static func sanitizeThemeId(_ raw: String?) -> String {

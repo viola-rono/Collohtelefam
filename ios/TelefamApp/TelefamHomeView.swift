@@ -49,7 +49,9 @@ struct TelefamHomeView: View {
                         }
                     )
 
-                    if viewModel.activeHomeOverlay == .individualChat, let peer = viewModel.activeChatPeer {
+                    if let settingsView = settingsOverlayView(isDark: isDark, palette: palette) {
+                        settingsView
+                    } else if viewModel.activeHomeOverlay == .individualChat, let peer = viewModel.activeChatPeer {
                         let activeConv = viewModel.conversations.first { $0.peerProfile.userId == peer.userId }
                         TelefamIndividualChatView(
                             viewModel: viewModel,
@@ -125,7 +127,8 @@ struct TelefamHomeView: View {
                                 palette: palette,
                                 onSearchTap: triggerComingSoon,
                                 onToggleTheme: { viewModel.toggleThemeMode(currentlyDark: isDark) },
-                                onNotificationsTap: triggerComingSoon,
+                                onNotificationsTap: { viewModel.openHomeOverlay(.settingsNotifications) },
+                                onOpenSettingsHome: { viewModel.openHomeOverlay(.settingsHome) },
                                 onOpenPrivacySettings: { viewModel.openHomeOverlay(.privacySettings) },
                                 onOpenThemes: { viewModel.openHomeOverlay(.themesAndBubbles) },
                                 onComingSoon: triggerComingSoon
@@ -149,7 +152,9 @@ struct TelefamHomeView: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    if viewModel.activeHomeOverlay == .individualChat, let peer = viewModel.activeChatPeer {
+                    if let settingsView = settingsOverlayView(isDark: isDark, palette: palette) {
+                        settingsView
+                    } else if viewModel.activeHomeOverlay == .individualChat, let peer = viewModel.activeChatPeer {
                         let activeConv = viewModel.conversations.first { $0.peerProfile.userId == peer.userId }
                         TelefamIndividualChatView(
                             viewModel: viewModel,
@@ -224,7 +229,8 @@ struct TelefamHomeView: View {
                             palette: palette,
                             onSearchTap: triggerComingSoon,
                             onToggleTheme: { viewModel.toggleThemeMode(currentlyDark: isDark) },
-                            onNotificationsTap: triggerComingSoon,
+                            onNotificationsTap: { viewModel.openHomeOverlay(.settingsNotifications) },
+                            onOpenSettingsHome: { viewModel.openHomeOverlay(.settingsHome) },
                             onOpenPrivacySettings: { viewModel.openHomeOverlay(.privacySettings) },
                             onOpenThemes: { viewModel.openHomeOverlay(.themesAndBubbles) },
                             onComingSoon: triggerComingSoon
@@ -277,11 +283,161 @@ struct TelefamHomeView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .id(viewModel.session?.userId ?? "logged_out")
+        .animation(.easeInOut(duration: 0.25), value: viewModel.session?.userId)
+        .animation(.easeInOut(duration: 0.22), value: viewModel.activeHomeOverlay)
         .animation(.easeInOut(duration: 0.2), value: toastMessage)
+        .sheet(isPresented: $viewModel.showPhoneVerificationGate) {
+            TelefamPhoneVerificationGateSheet(
+                viewModel: viewModel,
+                palette: palette,
+                isDark: isDark
+            )
+            .presentationDetents([.medium, .large])
+        }
         .onChange(of: viewModel.profileMessage) { nextMsg in
             guard let nextMsg, !nextMsg.isEmpty else { return }
             showToast(nextMsg)
             viewModel.clearProfileMessage()
+        }
+    }
+
+    @ViewBuilder
+    private func settingsOverlayView(isDark: Bool, palette: TelefamPalette) -> AnyView? {
+        switch viewModel.activeHomeOverlay {
+        case .settingsHome:
+            AnyView(
+                TelefamSettingsHomeView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onOpenOverlay: { viewModel.openHomeOverlay($0) },
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsAddAccount:
+            AnyView(
+                TelefamAddAccountView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsDeleteAccount:
+            AnyView(
+                TelefamDeleteAccountView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsAccountPrivacy:
+            AnyView(
+                TelefamAccountPrivacyView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onOpenBlockedAccounts: { viewModel.openHomeOverlay(.settingsBlockedAccounts) },
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsInteractionPrivacy:
+            AnyView(
+                TelefamInteractionPrivacyView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsShareProfile:
+            AnyView(
+                TelefamShareProfileView(
+                    profile: viewModel.profile,
+                    avatarData: viewModel.avatarData,
+                    isDark: isDark,
+                    palette: palette,
+                    onMessageToast: showToast,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsNotifications:
+            AnyView(
+                TelefamNotificationsSettingsView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsContentPrefs:
+            AnyView(
+                TelefamContentPreferencesView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsBlockedAccounts:
+            AnyView(
+                TelefamBlockedAccountsView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsReportProblem:
+            AnyView(
+                TelefamReportProblemView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsSafetyCenter:
+            AnyView(
+                TelefamSafetyCenterView(
+                    isDark: isDark,
+                    palette: palette,
+                    onOpenPrivacy: { viewModel.openHomeOverlay(.settingsAccountPrivacy) },
+                    onOpenReport: { viewModel.openHomeOverlay(.settingsReportProblem) },
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsHelpSupport:
+            AnyView(
+                TelefamHelpSupportView(
+                    isDark: isDark,
+                    palette: palette,
+                    onOpenReportProblem: { viewModel.openHomeOverlay(.settingsReportProblem) },
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsTermsPolicies:
+            AnyView(
+                TelefamTermsAndPoliciesView(
+                    viewModel: viewModel,
+                    isDark: isDark,
+                    palette: palette,
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        case .settingsAbout:
+            AnyView(
+                TelefamAboutView(
+                    isDark: isDark,
+                    palette: palette,
+                    onOpenTerms: { viewModel.openHomeOverlay(.settingsTermsPolicies) },
+                    onBack: { viewModel.closeHomeOverlay() }
+                )
+            )
+        default:
+            nil
         }
     }
 
@@ -307,6 +463,7 @@ private struct TelefamHomeTopBar: View {
     let onSearchTap: () -> Void
     let onToggleTheme: () -> Void
     let onNotificationsTap: () -> Void
+    let onOpenSettingsHome: () -> Void
     let onOpenPrivacySettings: () -> Void
     let onOpenThemes: () -> Void
     let onComingSoon: () -> Void
@@ -369,6 +526,9 @@ private struct TelefamHomeTopBar: View {
             .accessibilityLabel(TelefamL10n.string("telefam_cd_notifications"))
 
             Menu {
+                Button(action: onOpenSettingsHome) {
+                    lucideMenuLabel(key: "telefam_settings_title", icon: .settings, tint: palette.brandCrimson)
+                }
                 Button(action: onOpenPrivacySettings) {
                     lucideMenuLabel(key: "telefam_menu_privacy_settings", icon: .shield, tint: palette.brandCrimson)
                 }

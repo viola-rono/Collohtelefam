@@ -121,6 +121,7 @@ class TelefamSignalAndChatTest {
         private val messages = MutableStateFlow<Map<Pair<String, String>, TelefamChatMessageEntity>>(emptyMap())
         private val stickers = MutableStateFlow<Map<String, TelefamCachedStickerEntity>>(emptyMap())
         private val verifiedSafety = MutableStateFlow<Map<Pair<String, String>, TelefamVerifiedSafetyEntity>>(emptyMap())
+        private val tickets = MutableStateFlow<Map<Pair<String, String>, com.telefam.tele.app.data.local.TelefamProblemTicketEntity>>(emptyMap())
 
         override fun observeProfile(userId: String): Flow<TelefamProfileEntity?> = profiles.map { it[userId] }
         override suspend fun getProfileOnce(userId: String): TelefamProfileEntity? = profiles.value[userId]
@@ -250,6 +251,24 @@ class TelefamSignalAndChatTest {
         }
         override suspend fun deleteVerifiedSafetyForUser(ownerUserId: String) {
             verifiedSafety.value = verifiedSafety.value.filterKeys { it.first != ownerUserId }
+        }
+        override fun observeTickets(ownerUserId: String): Flow<List<com.telefam.tele.app.data.local.TelefamProblemTicketEntity>> =
+            tickets.map { m -> m.values.filter { it.ownerUserId == ownerUserId }.sortedByDescending { it.createdAtMs } }
+        override suspend fun getTicketsOnce(ownerUserId: String): List<com.telefam.tele.app.data.local.TelefamProblemTicketEntity> =
+            tickets.value.values.filter { it.ownerUserId == ownerUserId }.sortedByDescending { it.createdAtMs }
+        override suspend fun upsertTicket(entity: com.telefam.tele.app.data.local.TelefamProblemTicketEntity) {
+            tickets.value = tickets.value + ((entity.ownerUserId to entity.ticketId) to entity)
+        }
+        override suspend fun upsertTickets(entities: List<com.telefam.tele.app.data.local.TelefamProblemTicketEntity>) {
+            val m = tickets.value.toMutableMap()
+            entities.forEach { m[it.ownerUserId to it.ticketId] = it }
+            tickets.value = m
+        }
+        override suspend fun deleteTicket(ownerUserId: String, ticketId: String) {
+            tickets.value = tickets.value - (ownerUserId to ticketId)
+        }
+        override suspend fun deleteTicketsForUser(ownerUserId: String) {
+            tickets.value = tickets.value.filterKeys { it.first != ownerUserId }
         }
     }
 
@@ -397,7 +416,7 @@ class TelefamSignalAndChatTest {
             TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))
         override suspend fun updateProfile(request: TelefamUpdateProfileRequestDto): TelefamResult<TelefamUserProfileDto> =
             TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))
-        override suspend fun uploadSanitizedMedia(request: TelefamUploadMediaRequestDto): TelefamResult<MediaStub> =
+        override suspend fun uploadSanitizedMedia(request: TelefamUploadMediaRequestDto): TelefamResult<TelefamMediaUploadResponseDto> =
             TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))
         override suspend fun downloadSanitizedMedia(sessionToken: String, deviceFpHash: String, mediaId: String): TelefamResult<TelefamDownloadMediaResponseDto> =
             TelefamResult.Failure(TelefamApiFailure.GenericError("unused"))

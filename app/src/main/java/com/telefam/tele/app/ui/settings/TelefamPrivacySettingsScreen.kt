@@ -532,32 +532,37 @@ private fun TelefamPrivacyShieldBadge(accentColor: Color) {
 }
 
 @Composable
-private fun PrivacyAudienceOptionCard(
+internal fun PrivacyAudienceOptionCard(
     title: String,
     subtitle: String,
     value: String,
     surfaceColor: Color,
     borderColor: Color,
     testTag: String,
+    includeContacts: Boolean = false,
     leadingIcon: @Composable () -> Unit,
     onSelect: (String) -> Unit
 ) {
     val colors = LocalTelefamColors.current
     val isDark = LocalTelefamIsDark.current
     var expanded by remember { mutableStateOf(false) }
-    val isNobody = value.equals("NOBODY", ignoreCase = true)
-    val labelText = stringResource(
-        if (isNobody) R.string.telefam_privacy_nobody else R.string.telefam_privacy_anyone
-    )
-    val pillBg = if (isNobody) {
-        if (isDark) Color(0xFF282B36) else Color(0xFFECEEF3)
-    } else {
-        if (isDark) Color(0xFF3A161D) else Color(0xFFFDECEF)
+    val normalized = value.trim().uppercase()
+    val isNobody = normalized == "NOBODY"
+    val isContacts = normalized == "CONTACTS" && includeContacts
+    val labelText = when {
+        isNobody -> stringResource(R.string.telefam_privacy_nobody)
+        isContacts -> stringResource(R.string.telefam_privacy_contacts)
+        else -> stringResource(R.string.telefam_privacy_anyone)
     }
-    val pillContentColor = if (isNobody) {
-        colors.textSecondary
-    } else {
-        if (isDark) Color(0xFFFF6B76) else Color(0xFFE00717)
+    val pillBg = when {
+        isNobody -> if (isDark) Color(0xFF282B36) else Color(0xFFECEEF3)
+        isContacts -> if (isDark) Color(0xFF172C24) else Color(0xFFEAF7F0)
+        else -> if (isDark) Color(0xFF3A161D) else Color(0xFFFDECEF)
+    }
+    val pillContentColor = when {
+        isNobody -> colors.textSecondary
+        isContacts -> if (isDark) Color(0xFF4ADE80) else Color(0xFF0E8A47)
+        else -> if (isDark) Color(0xFFFF6B76) else Color(0xFFE00717)
     }
 
     Surface(
@@ -637,7 +642,7 @@ private fun PrivacyAudienceOptionCard(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.telefam_privacy_anyone)) },
                         leadingIcon = {
-                            if (!isNobody) {
+                            if (!isNobody && !isContacts) {
                                 Icon(
                                     imageVector = TelefamLucideIcons.Check,
                                     contentDescription = null,
@@ -651,6 +656,25 @@ private fun PrivacyAudienceOptionCard(
                             onSelect("ANYONE")
                         }
                     )
+                    if (includeContacts) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.telefam_privacy_contacts)) },
+                            leadingIcon = {
+                                if (isContacts) {
+                                    Icon(
+                                        imageVector = TelefamLucideIcons.Check,
+                                        contentDescription = null,
+                                        tint = colors.brandCrimson,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelect("CONTACTS")
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.telefam_privacy_nobody)) },
                         leadingIcon = {
@@ -675,7 +699,7 @@ private fun PrivacyAudienceOptionCard(
 }
 
 @Composable
-private fun PrivacyToggleOptionCard(
+internal fun PrivacyToggleOptionCard(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -740,7 +764,7 @@ private fun PrivacyToggleOptionCard(
 }
 
 @Composable
-private fun TelefamCrimsonPillSwitch(
+internal fun TelefamCrimsonPillSwitch(
     checked: Boolean,
     isDark: Boolean,
     testTag: String,

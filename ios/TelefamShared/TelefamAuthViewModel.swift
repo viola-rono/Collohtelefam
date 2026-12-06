@@ -37,6 +37,20 @@ public enum TelefamHomeOverlay: String, Sendable, Equatable {
     case individualChat
     case chatMediaHistory
     case chatVerifyEncryption
+    case settingsHome
+    case settingsAddAccount
+    case settingsDeleteAccount
+    case settingsAccountPrivacy
+    case settingsInteractionPrivacy
+    case settingsShareProfile
+    case settingsNotifications
+    case settingsContentPrefs
+    case settingsBlockedAccounts
+    case settingsReportProblem
+    case settingsSafetyCenter
+    case settingsHelpSupport
+    case settingsTermsPolicies
+    case settingsAbout
 }
 
 @MainActor
@@ -89,6 +103,35 @@ public final class TelefamAuthViewModel: ObservableObject {
     @Published public var activeHomeOverlay: TelefamHomeOverlay = .none
     @Published public var privacySettings: TelefamPrivacySettingsDto = TelefamPrivacySettingsDto()
     @Published public var appearanceSettings: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto()
+    @Published public var notificationSettings: TelefamNotificationSettingsDto = TelefamNotificationSettingsDto()
+    @Published public var contentPreferences: TelefamContentPreferencesDto = TelefamContentPreferencesDto()
+    @Published public var policyStatus: TelefamPolicyStatusDto = TelefamPolicyStatusDto()
+    @Published public var settingsSearchQuery: String = ""
+
+    @Published public var blockedUsers: [TelefamContactSummaryDto] = []
+    @Published public var isBlockedUsersLoading: Bool = false
+    @Published public var problemTickets: [TelefamProblemTicketDto] = []
+    @Published public var isSubmittingTicket: Bool = false
+    @Published public var latestSubmittedTicket: TelefamProblemTicketDto? = nil
+
+    @Published public var savedAccounts: [TelefamSavedAccountSummaryDto] = []
+    @Published public var isAddingAccountFlow: Bool = false
+    @Published public var showAddAccountLogoutPreview: Bool = false
+    @Published public var switchAccountPreviewTarget: TelefamSavedAccountSummaryDto? = nil
+
+    @Published public var pendingPrivacyAfterPhoneVerify: TelefamPrivacySettingsDto? = nil
+    @Published public var showPhoneVerificationGate: Bool = false
+    @Published public var phoneVerifyChallengeId: String = ""
+    @Published public var phoneVerifyMaskedPhone: String = ""
+    @Published public var isPhoneVerifyLoading: Bool = false
+    @Published public var phoneVerifyError: String? = nil
+
+    @Published public var isExportingData: Bool = false
+    @Published public var accountDataExport: TelefamAccountDataExportDto? = nil
+    @Published public var deleteOtpChallengeId: String = ""
+    @Published public var deleteOtpMaskedPhone: String = ""
+    @Published public var isDeleteAccountLoading: Bool = false
+    @Published public var deleteAccountError: String? = nil
 
     @Published public var conversations: [TelefamConversationUiItem] = []
     @Published public var activeChatPeer: TelefamContactSummaryDto? = nil
@@ -214,10 +257,13 @@ public final class TelefamAuthViewModel: ObservableObject {
     private func restoreEncryptedSessionOnLaunch() {
         Task {
             let savedTheme = await sessionStorage.loadThemeMode()
+            let accounts = await sessionStorage.loadSavedAccounts()
+            savedAccounts = accounts
             let cached = await sessionStorage.loadSession()
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
             themeMode = savedTheme
+            await prefetchContactMediaIds(accounts.compactMap(\.avatarMediaId))
             if let cached,
                cached.refreshExpiresAtEpochMs == 0 || nowMs < cached.refreshExpiresAtEpochMs {
                 session = cached
@@ -226,6 +272,10 @@ public final class TelefamAuthViewModel: ObservableObject {
                 let cachedBundle = await profileStore.loadCachedSettings(userId: cached.userId)
                 privacySettings = cachedBundle.privacy
                 appearanceSettings = cachedBundle.appearance
+                notificationSettings = cachedBundle.notifications
+                contentPreferences = cachedBundle.contentPreferences
+                policyStatus = cachedBundle.policyStatus
+                problemTickets = await profileStore.loadCachedProblemTickets(userId: cached.userId)
                 let cachedConvs = await chatStore.loadCachedConversations(ownerUserId: cached.userId)
                 conversations = cachedConvs
                 step = .authenticated
@@ -251,11 +301,16 @@ public final class TelefamAuthViewModel: ObservableObject {
                 let refreshedBundle = await profileStore.refreshSettings(userId: activeSession.userId)
                 privacySettings = refreshedBundle.privacy
                 appearanceSettings = refreshedBundle.appearance
+                notificationSettings = refreshedBundle.notifications
+                contentPreferences = refreshedBundle.contentPreferences
+                policyStatus = refreshedBundle.policyStatus
+                savedAccounts = await sessionStorage.loadSavedAccounts()
 
                 await bootstrapChatAndRealtime(session: activeSession)
             } else {
                 if cached != nil {
                     await sessionStorage.clearSession()
+                    savedAccounts = await sessionStorage.loadSavedAccounts()
                 }
                 isInitializing = false
             }
@@ -307,6 +362,10 @@ public final class TelefamAuthViewModel: ObservableObject {
             let refreshedBundle = await profileStore.refreshSettings(userId: userId)
             privacySettings = refreshedBundle.privacy
             appearanceSettings = refreshedBundle.appearance
+            notificationSettings = refreshedBundle.notifications
+            contentPreferences = refreshedBundle.contentPreferences
+            policyStatus = refreshedBundle.policyStatus
+            savedAccounts = await sessionStorage.loadSavedAccounts()
             if let updated = await profileStore.loadCachedProfile(userId: userId) {
                 profile = updated
                 await resolveProfileMedia(updated)
@@ -351,20 +410,587 @@ public final class TelefamAuthViewModel: ObservableObject {
             let bundle = await profileStore.refreshSettings(userId: userId)
             privacySettings = bundle.privacy
             appearanceSettings = bundle.appearance
+            notificationSettings = bundle.notifications
+            contentPreferences = bundle.contentPreferences
+            policyStatus = bundle.policyStatus
+
+            switch overlay {
+            case .settingsAddAccount:
+                let accounts = await sessionStorage.loadSavedAccounts()
+                savedAccounts = accounts
+                await prefetchContactMediaIds(accounts.compactMap(\.avatarMediaId))
+            case .settingsBlockedAccounts:
+                await refreshBlockedUsersAsync()
+            case .settingsReportProblem:
+                problemTickets = await profileStore.loadCachedProblemTickets(userId: userId)
+                problemTickets = await profileStore.refreshProblemTickets(userId: userId)
+            case .settingsDeleteAccount:
+                accountDataExport = nil
+                deleteOtpChallengeId = ""
+                deleteOtpMaskedPhone = ""
+                deleteAccountError = nil
+            default:
+                break
+            }
         }
     }
 
     public func closeHomeOverlay() {
-        activeHomeOverlay = .none
+        switch activeHomeOverlay {
+        case .settingsAddAccount,
+             .settingsDeleteAccount,
+             .settingsAccountPrivacy,
+             .settingsInteractionPrivacy,
+             .settingsShareProfile,
+             .settingsNotifications,
+             .settingsContentPrefs,
+             .settingsBlockedAccounts,
+             .settingsReportProblem,
+             .settingsSafetyCenter,
+             .settingsHelpSupport,
+             .settingsTermsPolicies,
+             .settingsAbout:
+            activeHomeOverlay = .settingsHome
+        case .settingsHome:
+            settingsSearchQuery = ""
+            activeHomeOverlay = .none
+        default:
+            activeHomeOverlay = .none
+        }
     }
 
     public func updatePrivacySettings(_ next: TelefamPrivacySettingsDto) {
         guard let userId = session?.userId else { return }
+        let previous = privacySettings
         let sanitized = TelefamClientProfileSanitizer.sanitizePrivacySettings(next)
+
+        let newlyUsesContacts = (sanitized.whoCanScreenshot == "CONTACTS" && previous.whoCanScreenshot != "CONTACTS")
+            || (sanitized.onlineIndicators == "CONTACTS" && previous.onlineIndicators != "CONTACTS")
+            || (sanitized.typingIndicators == "CONTACTS" && previous.typingIndicators != "CONTACTS")
+            || (sanitized.forwardMessage == "CONTACTS" && previous.forwardMessage != "CONTACTS")
+            || (sanitized.copyMessage == "CONTACTS" && previous.copyMessage != "CONTACTS")
+            || (sanitized.saveMedia == "CONTACTS" && previous.saveMedia != "CONTACTS")
+            || (sanitized.allowCalls == "CONTACTS" && previous.allowCalls != "CONTACTS")
+            || (sanitized.whoCanSeeVideos == "CONTACTS" && previous.whoCanSeeVideos != "CONTACTS")
+            || (sanitized.whoCanSeeLikes == "CONTACTS" && previous.whoCanSeeLikes != "CONTACTS")
+            || (sanitized.whoCanComment == "CONTACTS" && previous.whoCanComment != "CONTACTS")
+            || (sanitized.whoCanSeeFollowing == "CONTACTS" && previous.whoCanSeeFollowing != "CONTACTS")
+            || (sanitized.whoCanMention == "CONTACTS" && previous.whoCanMention != "CONTACTS")
+
+        if newlyUsesContacts && profile?.phoneVerified != true {
+            pendingPrivacyAfterPhoneVerify = sanitized
+            phoneVerifyChallengeId = ""
+            phoneVerifyMaskedPhone = ""
+            phoneVerifyError = nil
+            showPhoneVerificationGate = true
+            return
+        }
+
         privacySettings = sanitized
         Task {
-            let persisted = await profileStore.updatePrivacyOfflineFirst(userId: userId, settings: sanitized)
-            privacySettings = persisted
+            let res = await profileStore.updatePrivacyOfflineFirst(userId: userId, settings: sanitized)
+            switch res {
+            case .success(let persisted):
+                privacySettings = persisted
+            case .failure(let err):
+                privacySettings = previous
+                if case .serverCode(let code, _) = err, code == "PHONE_VERIFICATION_REQUIRED" {
+                    pendingPrivacyAfterPhoneVerify = sanitized
+                    phoneVerifyChallengeId = ""
+                    phoneVerifyMaskedPhone = ""
+                    phoneVerifyError = nil
+                    showPhoneVerificationGate = true
+                } else {
+                    profileMessage = err.userMessage
+                }
+            }
+        }
+    }
+
+    public func updateNotificationSettings(_ next: TelefamNotificationSettingsDto) {
+        guard let userId = session?.userId else { return }
+        notificationSettings = next
+        Task {
+            let persisted = await profileStore.updateNotificationsOfflineFirst(userId: userId, settings: next)
+            notificationSettings = persisted
+        }
+    }
+
+    public func updateContentPreferences(_ next: TelefamContentPreferencesDto) {
+        guard let userId = session?.userId else { return }
+        var sanitized = next
+        sanitized.preferredLanguage = TelefamClientProfileSanitizer.sanitizePreferredLanguage(next.preferredLanguage)
+        sanitized.videoQuality = TelefamClientProfileSanitizer.sanitizeVideoQuality(next.videoQuality)
+        contentPreferences = sanitized
+        Task {
+            let persisted = await profileStore.updateContentPrefsOfflineFirst(userId: userId, prefs: sanitized)
+            contentPreferences = persisted
+        }
+    }
+
+    public func agreePolicies(tosVersion: String, privacyVersion: String, guidelinesVersion: String) {
+        guard let userId = session?.userId else { return }
+        Task {
+            let updated = await profileStore.agreePoliciesOfflineFirst(
+                userId: userId,
+                tosVersion: tosVersion,
+                privacyVersion: privacyVersion,
+                guidelinesVersion: guidelinesVersion
+            )
+            policyStatus = updated
+        }
+    }
+
+    public func refreshBlockedUsers() {
+        Task {
+            await refreshBlockedUsersAsync()
+        }
+    }
+
+    private func refreshBlockedUsersAsync() async {
+        guard let userId = session?.userId else { return }
+        isBlockedUsersLoading = true
+        let items = await profileStore.fetchBlockedUsersOfflineFirst(userId: userId)
+        blockedUsers = items
+        isBlockedUsersLoading = false
+        await prefetchContactMediaIds(items.compactMap(\.avatarMediaId))
+    }
+
+    public func submitProblemTicket(category: String, subject: String, description: String) {
+        guard let userId = session?.userId else { return }
+        let cleanSubject = TelefamClientProfileSanitizer.sanitizeTicketSubject(subject)
+        let cleanDescription = TelefamClientProfileSanitizer.sanitizeTicketDescription(description)
+        guard cleanSubject.count >= 3 && cleanDescription.count >= 5 else { return }
+
+        Task {
+            isSubmittingTicket = true
+            let created = await profileStore.submitProblemTicketOfflineFirst(
+                userId: userId,
+                category: category,
+                subject: cleanSubject,
+                description: cleanDescription
+            )
+            latestSubmittedTicket = created
+            problemTickets = [created] + problemTickets.filter { $0.ticketId != created.ticketId }
+            isSubmittingTicket = false
+        }
+    }
+
+    public func dismissLatestTicketBanner() {
+        latestSubmittedTicket = nil
+    }
+
+    public func sendPhoneVerifyOtp(rawDigits: String, country: TelefamCountry) {
+        guard let current = session else { return }
+        let normalized = TelefamNativeBridge.normalizeE164(dialCode: country.dialCode, nationalNumber: rawDigits)
+        guard Self.isValidE164(normalized) else {
+            phoneVerifyError = TelefamErrorMapper.invalidPhoneMessage
+            return
+        }
+        Task {
+            isPhoneVerifyLoading = true
+            phoneVerifyError = nil
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let res = await authApi.sendPhoneVerifyOtp(
+                TelefamPhoneVerifySendRequestDto(
+                    sessionToken: current.sessionToken,
+                    deviceFingerprintHash: fpHash,
+                    phoneE164: normalized,
+                    countryIso: country.iso2
+                )
+            )
+            isPhoneVerifyLoading = false
+            switch res {
+            case .success(let resp):
+                phoneVerifyChallengeId = resp.challengeId
+                phoneVerifyMaskedPhone = normalized
+                phoneVerifyError = nil
+            case .failure(let err):
+                phoneVerifyError = err.userMessage
+            }
+        }
+    }
+
+    public func confirmPhoneVerifyOtp(code: String) {
+        guard let current = session else { return }
+        let cleanOtp = String(code.filter(\.isNumber).prefix(6))
+        guard cleanOtp.count == 6, !phoneVerifyChallengeId.isEmpty else {
+            phoneVerifyError = TelefamErrorMapper.invalidOtpMessage
+            return
+        }
+        Task {
+            isPhoneVerifyLoading = true
+            phoneVerifyError = nil
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let res = await authApi.confirmPhoneVerifyOtp(
+                TelefamPhoneVerifyConfirmRequestDto(
+                    sessionToken: current.sessionToken,
+                    deviceFingerprintHash: fpHash,
+                    challengeId: phoneVerifyChallengeId,
+                    phoneE164: phoneVerifyMaskedPhone,
+                    otpCode: cleanOtp
+                )
+            )
+            isPhoneVerifyLoading = false
+            switch res {
+            case .success(let updatedProfile):
+                profile = updatedProfile
+                await sessionStorage.updateSavedAccountProfile(userId: current.userId, profile: updatedProfile)
+                savedAccounts = await sessionStorage.loadSavedAccounts()
+                let pending = pendingPrivacyAfterPhoneVerify
+                dismissPhoneVerifyGate()
+                profileMessage = TelefamL10n.string("telefam_phone_verify_success")
+                if let pending {
+                    updatePrivacySettings(pending)
+                }
+            case .failure(let err):
+                phoneVerifyError = err.userMessage
+            }
+        }
+    }
+
+    public func dismissPhoneVerifyGate() {
+        showPhoneVerificationGate = false
+        pendingPrivacyAfterPhoneVerify = nil
+        phoneVerifyChallengeId = ""
+        phoneVerifyMaskedPhone = ""
+        phoneVerifyError = nil
+        isPhoneVerifyLoading = false
+    }
+
+    // MARK: - Multi-Account Management
+
+    public func requestAddAnotherAccount() {
+        showAddAccountLogoutPreview = true
+    }
+
+    public func dismissAddAccountLogoutPreview() {
+        showAddAccountLogoutPreview = false
+    }
+
+    public func confirmAddAnotherAccount() {
+        showAddAccountLogoutPreview = false
+        sessionRefreshLoopTask?.cancel()
+        sessionRefreshLoopTask = nil
+        peerTypingClearTask?.cancel()
+        peerTypingClearTask = nil
+        stickerSearchTask?.cancel()
+        stickerSearchTask = nil
+        Task {
+            await wsClient.disconnect()
+            await sessionStorage.beginAddAccountFlow()
+            savedAccounts = await sessionStorage.loadSavedAccounts()
+            resetRuntimeUiForAccountTransition(clearSavedNotice: true)
+            isAddingAccountFlow = true
+            step = .phoneEntry
+        }
+    }
+
+    public func cancelAddAccountFlow() {
+        Task {
+            let accounts = await sessionStorage.loadSavedAccounts()
+            savedAccounts = accounts
+            if let first = accounts.first,
+               let targetSession = await sessionStorage.switchActiveAccount(userId: first.userId) {
+                isAddingAccountFlow = false
+                await activateSwitchedAccountSession(targetSession)
+            } else {
+                isAddingAccountFlow = false
+            }
+        }
+    }
+
+    public func requestSwitchAccount(_ target: TelefamSavedAccountSummaryDto) {
+        if target.userId == session?.userId { return }
+        switchAccountPreviewTarget = target
+    }
+
+    public func dismissSwitchAccountPreview() {
+        switchAccountPreviewTarget = nil
+    }
+
+    public func confirmSwitchAccount() {
+        guard let target = switchAccountPreviewTarget else { return }
+        switchAccountPreviewTarget = nil
+        sessionRefreshLoopTask?.cancel()
+        sessionRefreshLoopTask = nil
+        peerTypingClearTask?.cancel()
+        peerTypingClearTask = nil
+        stickerSearchTask?.cancel()
+        stickerSearchTask = nil
+        Task {
+            await wsClient.disconnect()
+            guard let targetSession = await sessionStorage.switchActiveAccount(userId: target.userId) else {
+                return
+            }
+            savedAccounts = await sessionStorage.loadSavedAccounts()
+            resetRuntimeUiForAccountTransition(clearSavedNotice: true)
+            await activateSwitchedAccountSession(targetSession)
+            profileMessage = String(format: TelefamL10n.string("telefam_account_switched_notice"), target.displayName)
+        }
+    }
+
+    public func removeSavedAccount(userId: String) {
+        let wasActive = (userId == session?.userId)
+        Task {
+            let nextActive = await sessionStorage.removeSavedAccount(userId: userId)
+            await profileStore.clearProfileCache(userId: userId)
+            await chatStore.clearChatCache(ownerUserId: userId)
+            savedAccounts = await sessionStorage.loadSavedAccounts()
+            if wasActive {
+                sessionRefreshLoopTask?.cancel()
+                sessionRefreshLoopTask = nil
+                await wsClient.disconnect()
+                resetRuntimeUiForAccountTransition(clearSavedNotice: true)
+                if let nextActive {
+                    await activateSwitchedAccountSession(nextActive)
+                } else {
+                    isAddingAccountFlow = false
+                    step = .phoneEntry
+                }
+            }
+        }
+    }
+
+    private func activateSwitchedAccountSession(_ nextSession: TelefamAuthSessionResponseDto) async {
+        isAddingAccountFlow = false
+        session = nextSession
+        let seeded = await profileStore.seedInitialProfile(session: nextSession)
+        profile = seeded
+        let bundle = await profileStore.loadCachedSettings(userId: nextSession.userId)
+        privacySettings = bundle.privacy
+        appearanceSettings = bundle.appearance
+        notificationSettings = bundle.notifications
+        contentPreferences = bundle.contentPreferences
+        policyStatus = bundle.policyStatus
+        problemTickets = await profileStore.loadCachedProblemTickets(userId: nextSession.userId)
+        let convs = await chatStore.loadCachedConversations(ownerUserId: nextSession.userId)
+        conversations = convs
+        activeHomeTab = .chats
+        activeHomeOverlay = .none
+        step = .authenticated
+        isLoading = false
+        errorMessage = nil
+        await resolveProfileMedia(seeded)
+        await prefetchContactMediaIds(convs.compactMap(\.peerProfile.avatarMediaId))
+        let refreshed = await profileStore.refreshSettings(userId: nextSession.userId)
+        privacySettings = refreshed.privacy
+        appearanceSettings = refreshed.appearance
+        notificationSettings = refreshed.notifications
+        contentPreferences = refreshed.contentPreferences
+        policyStatus = refreshed.policyStatus
+        savedAccounts = await sessionStorage.loadSavedAccounts()
+        startPeriodicSessionRefreshLoop()
+        await bootstrapChatAndRealtime(session: nextSession)
+    }
+
+    private func resetRuntimeUiForAccountTransition(clearSavedNotice: Bool) {
+        let detected = TelefamCountryDetector.detect()
+        activeHomeTab = .chats
+        selectedCountry = detected
+        suggestedCountry = detected
+        phoneInput = ""
+        formattedDisplayPhone = ""
+        activePhoneE164 = ""
+        otpCode = ""
+        challengeId = ""
+        sendAttemptCount = 0
+        cooldownRemainingSeconds = 0
+        currentTierSeconds = 60
+        isLoading = false
+        errorMessage = nil
+        session = nil
+        profile = nil
+        avatarData = nil
+        backgroundDataByKey = [:]
+        if clearSavedNotice { profileMessage = nil }
+        contactsTab = .all
+        contactsSearchQuery = ""
+        contactsItems = []
+        isContactsInitialLoading = false
+        isContactsRefreshing = false
+        isContactsLoadingMore = false
+        hasMoreContacts = false
+        contactsNextCursor = nil
+        selectedUserProfile = nil
+        isUserProfileRefreshing = false
+        connectionsSheetType = nil
+        connectionsTargetUserId = nil
+        connectionsItems = []
+        contactMediaDataById = [:]
+        activeHomeOverlay = .none
+        privacySettings = TelefamPrivacySettingsDto()
+        appearanceSettings = TelefamAppearanceSettingsDto()
+        notificationSettings = TelefamNotificationSettingsDto()
+        contentPreferences = TelefamContentPreferencesDto()
+        policyStatus = TelefamPolicyStatusDto()
+        settingsSearchQuery = ""
+        blockedUsers = []
+        isBlockedUsersLoading = false
+        problemTickets = []
+        isSubmittingTicket = false
+        latestSubmittedTicket = nil
+        accountDataExport = nil
+        deleteOtpChallengeId = ""
+        deleteOtpMaskedPhone = ""
+        isDeleteAccountLoading = false
+        deleteAccountError = nil
+        conversations = []
+        activeChatPeer = nil
+        activeChatMessages = []
+        activeChatMediaHistory = []
+        isPeerTyping = false
+        wsConnectionState = .disconnected
+        activeSafetyNumber = nil
+    }
+
+    // MARK: - Data Export & Account Deletion
+
+    public func exportAccountData() {
+        guard let current = session else { return }
+        Task {
+            isExportingData = true
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let res = await authApi.exportAccountData(
+                TelefamGetSettingsRequestDto(
+                    sessionToken: current.sessionToken,
+                    deviceFingerprintHash: fpHash
+                )
+            )
+            isExportingData = false
+            switch res {
+            case .success(let exportDto):
+                accountDataExport = exportDto
+            case .failure:
+                if let fallbackProfile = profile {
+                    accountDataExport = TelefamAccountDataExportDto(
+                        exportedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
+                        authMethod: current.authMethod,
+                        displayIdentifier: current.displayIdentifier,
+                        profile: fallbackProfile,
+                        privacy: privacySettings,
+                        notifications: notificationSettings,
+                        contentPreferences: contentPreferences,
+                        appearance: appearanceSettings,
+                        policyStatus: policyStatus,
+                        blockedUsersCount: blockedUsers.count,
+                        conversationsCount: conversations.count,
+                        tickets: problemTickets
+                    )
+                }
+            }
+        }
+    }
+
+    public func sendDeleteAccountOtp() {
+        guard let current = session else { return }
+        Task {
+            isDeleteAccountLoading = true
+            deleteAccountError = nil
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let res = await authApi.sendDeleteAccountOtp(
+                TelefamDeleteOtpSendRequestDto(
+                    sessionToken: current.sessionToken,
+                    deviceFingerprintHash: fpHash
+                )
+            )
+            isDeleteAccountLoading = false
+            switch res {
+            case .success(let resp):
+                deleteOtpChallengeId = resp.challengeId
+                deleteOtpMaskedPhone = current.displayIdentifier
+            case .failure(let err):
+                deleteAccountError = err.userMessage
+            }
+        }
+    }
+
+    public func confirmDeleteAccountWithOtp(_ otpCode: String) {
+        guard let current = session else { return }
+        let cleanOtp = String(otpCode.filter(\.isNumber).prefix(6))
+        guard cleanOtp.count == 6, !deleteOtpChallengeId.isEmpty else {
+            deleteAccountError = TelefamErrorMapper.invalidOtpMessage
+            return
+        }
+        Task {
+            isDeleteAccountLoading = true
+            deleteAccountError = nil
+            let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+            let res = await authApi.confirmDeleteAccount(
+                TelefamDeleteAccountConfirmRequestDto(
+                    sessionToken: current.sessionToken,
+                    deviceFingerprintHash: fpHash,
+                    verificationMethod: "PHONE_OTP",
+                    googleIdToken: nil,
+                    appleIdentityToken: nil,
+                    challengeId: deleteOtpChallengeId,
+                    otpCode: cleanOtp
+                )
+            )
+            isDeleteAccountLoading = false
+            switch res {
+            case .success:
+                await finalizePostDeletionLogout(deletedUserId: current.userId)
+            case .failure(let err):
+                deleteAccountError = err.userMessage
+            }
+        }
+    }
+
+    public func confirmDeleteAccountWithApple() {
+        guard let current = session else { return }
+        Task {
+            isDeleteAccountLoading = true
+            deleteAccountError = nil
+            let credResult = await appleCoordinator.requestIdentityToken()
+            switch credResult {
+            case .success(let identityToken):
+                let fpHash = TelefamFingerprintProvider.deviceFingerprintHash()
+                let res = await authApi.confirmDeleteAccount(
+                    TelefamDeleteAccountConfirmRequestDto(
+                        sessionToken: current.sessionToken,
+                        deviceFingerprintHash: fpHash,
+                        verificationMethod: "APPLE",
+                        googleIdToken: nil,
+                        appleIdentityToken: identityToken,
+                        challengeId: nil,
+                        otpCode: nil
+                    )
+                )
+                isDeleteAccountLoading = false
+                switch res {
+                case .success:
+                    await finalizePostDeletionLogout(deletedUserId: current.userId)
+                case .failure(let err):
+                    deleteAccountError = err.userMessage
+                }
+
+            case .cancelled:
+                isDeleteAccountLoading = false
+
+            case .unavailableOrFailed:
+                isDeleteAccountLoading = false
+                deleteAccountError = TelefamErrorMapper.genericErrorMessage
+            }
+        }
+    }
+
+    private func finalizePostDeletionLogout(deletedUserId: String) async {
+        sessionRefreshLoopTask?.cancel()
+        sessionRefreshLoopTask = nil
+        await wsClient.disconnect()
+        await profileStore.clearProfileCache(userId: deletedUserId)
+        await chatStore.clearChatCache(ownerUserId: deletedUserId)
+        let nextActive = await sessionStorage.removeSavedAccount(userId: deletedUserId)
+        savedAccounts = await sessionStorage.loadSavedAccounts()
+        resetRuntimeUiForAccountTransition(clearSavedNotice: true)
+        if let nextActive {
+            await activateSwitchedAccountSession(nextActive)
+            profileMessage = TelefamL10n.string("telefam_account_deletion_scheduled_notice")
+        } else {
+            isAddingAccountFlow = false
+            step = .phoneEntry
+            profileMessage = TelefamL10n.string("telefam_account_deletion_scheduled_notice")
         }
     }
 
@@ -1258,6 +1884,9 @@ public final class TelefamAuthViewModel: ObservableObject {
                 if block {
                     contactsItems.removeAll { $0.userId == resp.targetProfile.userId }
                     connectionsItems.removeAll { $0.userId == resp.targetProfile.userId }
+                    if !blockedUsers.contains(where: { $0.userId == resp.targetProfile.userId }) {
+                        blockedUsers.insert(resp.targetProfile, at: 0)
+                    }
                     if selectedUserProfile?.userId == resp.targetProfile.userId {
                         selectedUserProfile = nil
                     }
@@ -1265,6 +1894,7 @@ public final class TelefamAuthViewModel: ObservableObject {
                         activeChatPeer = resp.targetProfile
                     }
                 } else {
+                    blockedUsers.removeAll { $0.userId == resp.targetProfile.userId }
                     applyUpdatedContact(resp.targetProfile)
                 }
                 profile = resp.ownerProfile
@@ -1452,7 +2082,7 @@ public final class TelefamAuthViewModel: ObservableObject {
                 isLoading = false
                 errorMessage = TelefamErrorMapper.noInternetMessage
 
-            case .unauthorized, .genericError:
+            case .unauthorized, .genericError, .serverCode:
                 isLoading = false
                 errorMessage = TelefamErrorMapper.genericErrorMessage
             }
@@ -1483,19 +2113,32 @@ public final class TelefamAuthViewModel: ObservableObject {
                 await sessionStorage.saveSession(authSession)
                 let seeded = await profileStore.seedInitialProfile(session: authSession)
                 let bundle = await profileStore.loadCachedSettings(userId: authSession.userId)
+                isAddingAccountFlow = false
+                savedAccounts = await sessionStorage.loadSavedAccounts()
                 session = authSession
                 profile = seeded
                 privacySettings = bundle.privacy
                 appearanceSettings = bundle.appearance
+                notificationSettings = bundle.notifications
+                contentPreferences = bundle.contentPreferences
+                policyStatus = bundle.policyStatus
+                problemTickets = await profileStore.loadCachedProblemTickets(userId: authSession.userId)
                 activeHomeTab = .chats
                 activeHomeOverlay = .none
                 step = .authenticated
                 isLoading = false
                 errorMessage = nil
+                if authSession.recoveredFromDeletion {
+                    profileMessage = TelefamL10n.string("telefam_account_recovered_notice")
+                }
                 await resolveProfileMedia(seeded)
                 let syncedBundle = await profileStore.refreshSettings(userId: authSession.userId)
                 privacySettings = syncedBundle.privacy
                 appearanceSettings = syncedBundle.appearance
+                notificationSettings = syncedBundle.notifications
+                contentPreferences = syncedBundle.contentPreferences
+                policyStatus = syncedBundle.policyStatus
+                savedAccounts = await sessionStorage.loadSavedAccounts()
                 startPeriodicSessionRefreshLoop()
                 await bootstrapChatAndRealtime(session: authSession)
 
@@ -1529,19 +2172,32 @@ public final class TelefamAuthViewModel: ObservableObject {
                     await sessionStorage.saveSession(authSession)
                     let seeded = await profileStore.seedInitialProfile(session: authSession)
                     let bundle = await profileStore.loadCachedSettings(userId: authSession.userId)
+                    isAddingAccountFlow = false
+                    savedAccounts = await sessionStorage.loadSavedAccounts()
                     session = authSession
                     profile = seeded
                     privacySettings = bundle.privacy
                     appearanceSettings = bundle.appearance
+                    notificationSettings = bundle.notifications
+                    contentPreferences = bundle.contentPreferences
+                    policyStatus = bundle.policyStatus
+                    problemTickets = await profileStore.loadCachedProblemTickets(userId: authSession.userId)
                     activeHomeTab = .chats
                     activeHomeOverlay = .none
                     step = .authenticated
                     isLoading = false
                     errorMessage = nil
+                    if authSession.recoveredFromDeletion {
+                        profileMessage = TelefamL10n.string("telefam_account_recovered_notice")
+                    }
                     await resolveProfileMedia(seeded)
                     let syncedBundle = await profileStore.refreshSettings(userId: authSession.userId)
                     privacySettings = syncedBundle.privacy
                     appearanceSettings = syncedBundle.appearance
+                    notificationSettings = syncedBundle.notifications
+                    contentPreferences = syncedBundle.contentPreferences
+                    policyStatus = syncedBundle.policyStatus
+                    savedAccounts = await sessionStorage.loadSavedAccounts()
                     startPeriodicSessionRefreshLoop()
                     await bootstrapChatAndRealtime(session: authSession)
 
@@ -1584,57 +2240,22 @@ public final class TelefamAuthViewModel: ObservableObject {
                 )
             }
             await sessionStorage.clearSession()
+            let remainingAccounts = await sessionStorage.loadSavedAccounts()
+            savedAccounts = remainingAccounts
             tickerTask?.cancel()
-            let detected = TelefamCountryDetector.detect()
-            step = .phoneEntry
-            activeHomeTab = .chats
-            selectedCountry = detected
-            suggestedCountry = detected
-            phoneInput = ""
-            formattedDisplayPhone = ""
-            activePhoneE164 = ""
-            otpCode = ""
-            challengeId = ""
-            sendAttemptCount = 0
-            cooldownRemainingSeconds = 0
-            currentTierSeconds = 60
-            isLoading = false
-            errorMessage = nil
-            session = nil
-            profile = nil
-            avatarData = nil
-            backgroundDataByKey = [:]
-            profileMessage = nil
-            contactsTab = .all
-            contactsSearchQuery = ""
-            contactsItems = []
-            isContactsInitialLoading = false
-            isContactsRefreshing = false
-            isContactsLoadingMore = false
-            hasMoreContacts = false
-            contactsNextCursor = nil
-            selectedUserProfile = nil
-            isUserProfileRefreshing = false
-            connectionsSheetType = nil
-            connectionsTargetUserId = nil
-            connectionsItems = []
-            contactMediaDataById = [:]
-            activeHomeOverlay = .none
-            privacySettings = TelefamPrivacySettingsDto()
-            appearanceSettings = TelefamAppearanceSettingsDto()
-            conversations = []
-            activeChatPeer = nil
-            activeChatMessages = []
-            activeChatMediaHistory = []
-            isPeerTyping = false
-            wsConnectionState = .disconnected
-            activeSafetyNumber = nil
+            resetRuntimeUiForAccountTransition(clearSavedNotice: true)
             stickerItems = []
             stickerCachedBytesById = [:]
             stickerSearchQuery = ""
             stickerCategory = "STICKER"
             hasMoreStickers = false
             stickerNextCursor = nil
+            if let nextActive = await sessionStorage.loadSession() {
+                await activateSwitchedAccountSession(nextActive)
+            } else {
+                isAddingAccountFlow = false
+                step = .phoneEntry
+            }
         }
     }
 

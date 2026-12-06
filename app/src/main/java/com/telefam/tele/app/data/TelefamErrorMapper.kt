@@ -19,6 +19,7 @@ sealed class TelefamApiFailure(val userMessage: String) {
     ) : TelefamApiFailure(message)
 
     class Unauthorized(message: String) : TelefamApiFailure(message)
+    class ServerCode(val code: String, message: String) : TelefamApiFailure(message)
     class GenericError(message: String) : TelefamApiFailure(message)
 }
 

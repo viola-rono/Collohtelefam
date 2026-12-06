@@ -94,6 +94,7 @@ class TelefamAuthStoreAndRateLimiter(
     private val usersByPhoneHash = ConcurrentHashMap<String, StoredUser>()
     private val usersByGoogleSubHash = ConcurrentHashMap<String, StoredUser>()
     private val usersByAppleSubHash = ConcurrentHashMap<String, StoredUser>()
+    private val usersById = ConcurrentHashMap<String, StoredUser>()
     private val sessions = ConcurrentHashMap<String, StoredSession>()
     private val sessionsByRefreshHash = ConcurrentHashMap<String, StoredSession>()
     private val profilesByUserId = ConcurrentHashMap<String, StoredProfile>()
@@ -106,6 +107,11 @@ class TelefamAuthStoreAndRateLimiter(
     private val reportsMap = ConcurrentHashMap<String, StoredReport>()
     private val privacySettingsMap = ConcurrentHashMap<String, TelefamPrivacySettingsDto>()
     private val appearanceSettingsMap = ConcurrentHashMap<String, TelefamAppearanceSettingsDto>()
+    private val notificationSettingsMap = ConcurrentHashMap<String, TelefamNotificationSettingsDto>()
+    private val contentPreferencesMap = ConcurrentHashMap<String, TelefamContentPreferencesDto>()
+    private val policyAgreementsMap = ConcurrentHashMap<String, TelefamPolicyStatusDto>()
+    private val supportTicketsMap = ConcurrentHashMap<String, MutableList<StoredSupportTicket>>()
+    private val deletionRequestsMap = ConcurrentHashMap<String, StoredDeletionRequest>()
     private val userSocialTimestamps = ConcurrentHashMap<String, MutableList<Long>>()
     private val userTargetToggleCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val profileMutationLock = ReentrantLock()
@@ -206,13 +212,36 @@ class TelefamAuthStoreAndRateLimiter(
     )
 
     @Serializable
+    private data class StoredSupportTicket(
+        val ticketId: String,
+        val userId: String,
+        val category: String,
+        val subject: String,
+        val descriptionEnc: String,
+        val status: String,
+        val createdAtMs: Long,
+        val updatedAtMs: Long
+    )
+
+    @Serializable
+    private data class StoredDeletionRequest(
+        val userId: String,
+        val authMethod: String,
+        var status: String, // PENDING_DELETION | RECOVERED | PURGED
+        val requestedAtMs: Long,
+        val scheduledPurgeAtMs: Long,
+        var recoveredAtMs: Long? = null
+    )
+
+    @Serializable
     data class StoredUser(
         val userId: String,
-        val phoneHash: String?,
+        var phoneHash: String?,
         val googleSubHash: String?,
-        val encryptedIdentifier: String,
+        var encryptedIdentifier: String,
         val authMethod: String,
-        val displayIdentifier: String
+        var displayIdentifier: String,
+        val appleSubHash: String? = null
     )
 
     @Serializable
@@ -284,6 +313,11 @@ class TelefamAuthStoreAndRateLimiter(
         val reportsMap: Map<String, StoredReport> = emptyMap(),
         val privacySettingsMap: Map<String, TelefamPrivacySettingsDto> = emptyMap(),
         val appearanceSettingsMap: Map<String, TelefamAppearanceSettingsDto> = emptyMap(),
+        val notificationSettingsMap: Map<String, TelefamNotificationSettingsDto> = emptyMap(),
+        val contentPreferencesMap: Map<String, TelefamContentPreferencesDto> = emptyMap(),
+        val policyAgreementsMap: Map<String, TelefamPolicyStatusDto> = emptyMap(),
+        val supportTicketsMap: Map<String, List<StoredSupportTicket>> = emptyMap(),
+        val deletionRequestsMap: Map<String, StoredDeletionRequest> = emptyMap(),
         val userSocialTimestamps: Map<String, List<Long>> = emptyMap(),
         val userTargetToggleCounts: Map<String, Int> = emptyMap(),
         val e2eeBundlesMap: Map<String, StoredE2eeBundle> = emptyMap(),
@@ -339,6 +373,11 @@ class TelefamAuthStoreAndRateLimiter(
         val nicknameCopy = socialMutationLock.withLock { nicknamesMap.mapValues { it.value.toMap() } }
         val privacyCopy = settingsMutationLock.withLock { privacySettingsMap.toMap() }
         val appearanceCopy = settingsMutationLock.withLock { appearanceSettingsMap.toMap() }
+        val notificationsCopy = settingsMutationLock.withLock { notificationSettingsMap.toMap() }
+        val contentPrefsCopy = settingsMutationLock.withLock { contentPreferencesMap.toMap() }
+        val policiesCopy = settingsMutationLock.withLock { policyAgreementsMap.toMap() }
+        val ticketsCopy = settingsMutationLock.withLock { supportTicketsMap.mapValues { it.value.toList() } }
+        val deletionCopy = settingsMutationLock.withLock { deletionRequestsMap.mapValues { it.value.copy() } }
         val e2eeBundlesCopy = e2eeLock.withLock { e2eeBundlesMap.toMap() }
         val e2eePreKeysCopy = e2eeLock.withLock { e2eePreKeysMap.mapValues { it.value.toList() } }
         val e2eeBackupsCopy = e2eeLock.withLock { e2eeBackupsMap.toMap() }
@@ -361,6 +400,11 @@ class TelefamAuthStoreAndRateLimiter(
             reportsMap = reportsMap.toMap(),
             privacySettingsMap = privacyCopy,
             appearanceSettingsMap = appearanceCopy,
+            notificationSettingsMap = notificationsCopy,
+            contentPreferencesMap = contentPrefsCopy,
+            policyAgreementsMap = policiesCopy,
+            supportTicketsMap = ticketsCopy,
+            deletionRequestsMap = deletionCopy,
             userSocialTimestamps = timestampsCopy,
             userTargetToggleCounts = userTargetToggleCounts.mapValues { it.value.get() },
             e2eeBundlesMap = e2eeBundlesCopy,
@@ -393,6 +437,9 @@ class TelefamAuthStoreAndRateLimiter(
         usersByPhoneHash.putAll(snapshot.usersByPhoneHash)
         usersByGoogleSubHash.putAll(snapshot.usersByGoogleSubHash)
         usersByAppleSubHash.putAll(snapshot.usersByAppleSubHash)
+        snapshot.usersByPhoneHash.values.forEach { usersById[it.userId] = it }
+        snapshot.usersByGoogleSubHash.values.forEach { usersById[it.userId] = it }
+        snapshot.usersByAppleSubHash.values.forEach { usersById[it.userId] = it }
         sessions.putAll(snapshot.sessions.mapValues { it.value.copy() })
         sessions.values.forEach { sessionsByRefreshHash[it.refreshTokenHash] = it }
         profilesByUserId.putAll(snapshot.profilesByUserId)
@@ -405,6 +452,11 @@ class TelefamAuthStoreAndRateLimiter(
         reportsMap.putAll(snapshot.reportsMap)
         privacySettingsMap.putAll(snapshot.privacySettingsMap)
         appearanceSettingsMap.putAll(snapshot.appearanceSettingsMap)
+        notificationSettingsMap.putAll(snapshot.notificationSettingsMap)
+        contentPreferencesMap.putAll(snapshot.contentPreferencesMap)
+        policyAgreementsMap.putAll(snapshot.policyAgreementsMap)
+        snapshot.supportTicketsMap.forEach { (key, values) -> supportTicketsMap[key] = values.toMutableList() }
+        deletionRequestsMap.putAll(snapshot.deletionRequestsMap.mapValues { it.value.copy() })
         snapshot.userSocialTimestamps.forEach { (key, values) -> userSocialTimestamps[key] = values.toMutableList() }
         snapshot.userTargetToggleCounts.forEach { (key, value) -> userTargetToggleCounts[key] = AtomicInteger(value) }
         e2eeBundlesMap.putAll(snapshot.e2eeBundlesMap)
@@ -414,6 +466,24 @@ class TelefamAuthStoreAndRateLimiter(
         snapshot.messagesByConversation.forEach { (key, values) -> messagesByConversation[key] = values.map { it.copy() }.toMutableList() }
         dirtyRevision.set(0L)
         persistedRevision.set(0L)
+    }
+
+    sealed class AuthLoginOutcome {
+        data class Success(val session: TelefamAuthSessionResponse) : AuthLoginOutcome()
+        data object AccountPurged : AuthLoginOutcome()
+        data object InvalidCredentials : AuthLoginOutcome()
+    }
+
+    sealed class PrivacyUpdateResult {
+        data class Success(val settings: TelefamPrivacySettingsDto) : PrivacyUpdateResult()
+        data object PhoneVerificationRequired : PrivacyUpdateResult()
+        data object InvalidInput : PrivacyUpdateResult()
+    }
+
+    sealed class DeleteAccountResult {
+        data class Scheduled(val response: TelefamDeleteAccountResponse) : DeleteAccountResult()
+        data object OwnershipVerificationFailed : DeleteAccountResult()
+        data object InvalidRequest : DeleteAccountResult()
     }
 
     sealed class RefreshSessionResult {
@@ -645,6 +715,11 @@ class TelefamAuthStoreAndRateLimiter(
                 displayIdentifier = displayId
             )
         }
+        usersById[user.userId] = user
+        val recoveryCheck = checkAndRecoverOrPurgeOnLogin(user.userId, now)
+        if (recoveryCheck == LoginDeletionCheck.PURGED) {
+            return null
+        }
         val inferredCountryIso = TelefamProfileSanitizer.inferIsoFromPhoneE164(phoneE164)
         ensureProfileCreated(
             userId = user.userId,
@@ -659,7 +734,8 @@ class TelefamAuthStoreAndRateLimiter(
             displayIdentifier = displayId,
             tokenFamilyId = UUID.randomUUID().toString(),
             fp = fp,
-            now = now
+            now = now,
+            recoveredFromDeletion = recoveryCheck == LoginDeletionCheck.RECOVERED
         )
         auditSink.record(
             TelefamAuditRecord(
@@ -675,11 +751,45 @@ class TelefamAuthStoreAndRateLimiter(
         return response
     }
 
+    fun tryVerifyChallengeAndIssueSession(
+        challengeId: String,
+        phoneE164: String,
+        otpCode: String,
+        fp: TelefamFingerprintAssessment
+    ): AuthLoginOutcome {
+        val phoneHash = TelefamBackendSecurityEngine.sha256Hex("phone:$phoneE164")
+        val existingUser = usersByPhoneHash[phoneHash]
+        if (existingUser != null && isUserPurgedOrExpired(existingUser.userId, clockMs())) {
+            // Check challenge first so invalid OTPs don't leak purge status
+            val ch = challenges[challengeId]
+            if (ch == null || ch.consumed || clockMs() > ch.expiresAtMs || ch.phoneHash != phoneHash ||
+                !security.verifyOtpConstantTime(ch.otpHmac, challengeId, phoneHash, otpCode)
+            ) {
+                return AuthLoginOutcome.InvalidCredentials
+            }
+            return AuthLoginOutcome.AccountPurged
+        }
+        val res = verifyChallengeAndIssueSession(challengeId, phoneE164, otpCode, fp)
+            ?: return AuthLoginOutcome.InvalidCredentials
+        return AuthLoginOutcome.Success(res)
+    }
+
     fun issueGoogleSession(
         googleSub: String,
         email: String,
         fp: TelefamFingerprintAssessment
     ): TelefamAuthSessionResponse {
+        return when (val out = tryIssueGoogleSession(googleSub, email, fp)) {
+            is AuthLoginOutcome.Success -> out.session
+            else -> throw IllegalStateException("ACCOUNT_PURGED")
+        }
+    }
+
+    fun tryIssueGoogleSession(
+        googleSub: String,
+        email: String,
+        fp: TelefamFingerprintAssessment
+    ): AuthLoginOutcome {
         val now = clockMs()
         val subHash = TelefamBackendSecurityEngine.sha256Hex("gsub:$googleSub")
         val user = usersByGoogleSubHash.computeIfAbsent(subHash) {
@@ -691,6 +801,11 @@ class TelefamAuthStoreAndRateLimiter(
                 authMethod = "GOOGLE",
                 displayIdentifier = email
             )
+        }
+        usersById[user.userId] = user
+        val recoveryCheck = checkAndRecoverOrPurgeOnLogin(user.userId, now)
+        if (recoveryCheck == LoginDeletionCheck.PURGED) {
+            return AuthLoginOutcome.AccountPurged
         }
         ensureProfileCreated(
             userId = user.userId,
@@ -705,7 +820,8 @@ class TelefamAuthStoreAndRateLimiter(
             displayIdentifier = email,
             tokenFamilyId = UUID.randomUUID().toString(),
             fp = fp,
-            now = now
+            now = now,
+            recoveredFromDeletion = recoveryCheck == LoginDeletionCheck.RECOVERED
         )
         auditSink.record(
             TelefamAuditRecord(
@@ -717,7 +833,7 @@ class TelefamAuthStoreAndRateLimiter(
                 riskScore = fp.riskScore
             )
         )
-        return response
+        return AuthLoginOutcome.Success(response)
     }
 
     fun issueAppleSession(
@@ -725,6 +841,17 @@ class TelefamAuthStoreAndRateLimiter(
         email: String,
         fp: TelefamFingerprintAssessment
     ): TelefamAuthSessionResponse {
+        return when (val out = tryIssueAppleSession(appleSub, email, fp)) {
+            is AuthLoginOutcome.Success -> out.session
+            else -> throw IllegalStateException("ACCOUNT_PURGED")
+        }
+    }
+
+    fun tryIssueAppleSession(
+        appleSub: String,
+        email: String,
+        fp: TelefamFingerprintAssessment
+    ): AuthLoginOutcome {
         val now = clockMs()
         val subHash = TelefamBackendSecurityEngine.sha256Hex("asub:$appleSub")
         val user = usersByAppleSubHash.computeIfAbsent(subHash) {
@@ -734,8 +861,14 @@ class TelefamAuthStoreAndRateLimiter(
                 googleSubHash = null,
                 encryptedIdentifier = security.encryptSensitiveField(email),
                 authMethod = "APPLE",
-                displayIdentifier = email
+                displayIdentifier = email,
+                appleSubHash = subHash
             )
+        }
+        usersById[user.userId] = user
+        val recoveryCheck = checkAndRecoverOrPurgeOnLogin(user.userId, now)
+        if (recoveryCheck == LoginDeletionCheck.PURGED) {
+            return AuthLoginOutcome.AccountPurged
         }
         ensureProfileCreated(
             userId = user.userId,
@@ -750,7 +883,8 @@ class TelefamAuthStoreAndRateLimiter(
             displayIdentifier = email,
             tokenFamilyId = UUID.randomUUID().toString(),
             fp = fp,
-            now = now
+            now = now,
+            recoveredFromDeletion = recoveryCheck == LoginDeletionCheck.RECOVERED
         )
         auditSink.record(
             TelefamAuditRecord(
@@ -762,7 +896,7 @@ class TelefamAuthStoreAndRateLimiter(
                 riskScore = fp.riskScore
             )
         )
-        return response
+        return AuthLoginOutcome.Success(response)
     }
 
     fun rotateRefreshSession(
@@ -855,7 +989,8 @@ class TelefamAuthStoreAndRateLimiter(
         displayIdentifier: String,
         tokenFamilyId: String,
         fp: TelefamFingerprintAssessment,
-        now: Long
+        now: Long,
+        recoveredFromDeletion: Boolean = false
     ): TelefamAuthSessionResponse {
         val accessToken = security.generateToken()
         val refreshToken = security.generateToken()
@@ -889,7 +1024,8 @@ class TelefamAuthStoreAndRateLimiter(
             displayIdentifier = displayIdentifier,
             expiresAtEpochMs = accessExpiresAt,
             refreshExpiresAtEpochMs = refreshExpiresAt,
-            profile = getProfileForUser(userId)
+            profile = getProfileForUser(userId),
+            recoveredFromDeletion = recoveredFromDeletion
         )
     }
 
@@ -900,6 +1036,10 @@ class TelefamAuthStoreAndRateLimiter(
         val stored = sessions[tokenHash] ?: return null
         if (stored.revoked || now > stored.expiresAtMs) return null
         if (stored.deviceFpHash != fp.deviceFpHash) return null
+        val deletionReq = deletionRequestsMap[stored.userId]
+        if (deletionReq != null && (deletionReq.status == "PENDING_DELETION" || deletionReq.status == "PURGED")) {
+            return null
+        }
         return stored
     }
 
@@ -1476,12 +1616,12 @@ class TelefamAuthStoreAndRateLimiter(
         )
     }
 
-    fun updatePrivacySettings(
+    fun updatePrivacySettingsValidated(
         userId: String,
         payload: TelefamUpdatePrivacyPayload,
         fp: TelefamFingerprintAssessment
-    ): TelefamPrivacySettingsDto? {
-        if (!profilesByUserId.containsKey(userId)) return null
+    ): PrivacyUpdateResult {
+        val profile = profilesByUserId[userId] ?: return PrivacyUpdateResult.InvalidInput
         val screenshot = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.whoCanScreenshot)
         val online = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.onlineIndicators)
         val typing = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.typingIndicators)
@@ -1489,10 +1629,17 @@ class TelefamAuthStoreAndRateLimiter(
         val copy = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.copyMessage)
         val save = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.saveMedia)
         val calls = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.allowCalls)
+        val seeVideos = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.whoCanSeeVideos)
+        val seeLikes = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.whoCanSeeLikes)
+        val comment = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.whoCanComment)
+        val seeFollowing = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.whoCanSeeFollowing)
+        val mention = TelefamProfileSanitizer.sanitizePrivacyAudience(payload.whoCanMention)
 
-        if (screenshot == null || online == null || typing == null ||
-            forward == null || copy == null || save == null || calls == null
-        ) {
+        val audiences = listOf(
+            screenshot, online, typing, forward, copy, save, calls,
+            seeVideos, seeLikes, comment, seeFollowing, mention
+        )
+        if (audiences.any { it == null }) {
             auditSink.record(
                 TelefamAuditRecord(
                     userId = userId,
@@ -1503,21 +1650,42 @@ class TelefamAuthStoreAndRateLimiter(
                     riskScore = fp.riskScore
                 )
             )
-            return null
+            return PrivacyUpdateResult.InvalidInput
+        }
+
+        if (!profile.phoneVerified && audiences.any { it == "CONTACTS" }) {
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "PRIVACY_CONTACTS_PHONE_REQUIRED",
+                    outcome = "DENIED",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore
+                )
+            )
+            return PrivacyUpdateResult.PhoneVerificationRequired
         }
 
         return settingsMutationLock.withLock {
             val prev = privacySettingsMap[userId]
             val next = TelefamPrivacySettingsDto(
-                whoCanScreenshot = screenshot,
-                onlineIndicators = online,
-                typingIndicators = typing,
+                whoCanScreenshot = screenshot!!,
+                onlineIndicators = online!!,
+                typingIndicators = typing!!,
                 readReceipt = payload.readReceipt,
-                forwardMessage = forward,
-                copyMessage = copy,
-                saveMedia = save,
+                forwardMessage = forward!!,
+                copyMessage = copy!!,
+                saveMedia = save!!,
                 messageRequest = payload.messageRequest,
-                allowCalls = calls,
+                allowCalls = calls!!,
+                privateAccount = payload.privateAccount,
+                activityStatus = payload.activityStatus,
+                whoCanSeeVideos = seeVideos!!,
+                whoCanSeeLikes = seeLikes!!,
+                whoCanComment = comment!!,
+                whoCanSeeFollowing = seeFollowing!!,
+                whoCanMention = mention!!,
                 settingsVersion = (prev?.settingsVersion ?: 0L) + 1L,
                 updatedAtEpochMs = clockMs()
             )
@@ -1533,7 +1701,18 @@ class TelefamAuthStoreAndRateLimiter(
                     riskScore = fp.riskScore
                 )
             )
-            next
+            PrivacyUpdateResult.Success(next)
+        }
+    }
+
+    fun updatePrivacySettings(
+        userId: String,
+        payload: TelefamUpdatePrivacyPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamPrivacySettingsDto? {
+        return when (val res = updatePrivacySettingsValidated(userId, payload, fp)) {
+            is PrivacyUpdateResult.Success -> res.settings
+            else -> null
         }
     }
 
@@ -1587,6 +1766,464 @@ class TelefamAuthStoreAndRateLimiter(
             )
             next
         }
+    }
+
+    fun getNotificationSettings(userId: String): TelefamNotificationSettingsDto {
+        return notificationSettingsMap[userId] ?: TelefamNotificationSettingsDto(
+            updatedAtEpochMs = clockMs()
+        )
+    }
+
+    fun updateNotificationSettings(
+        userId: String,
+        payload: TelefamUpdateNotificationsPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamNotificationSettingsDto? {
+        if (!profilesByUserId.containsKey(userId)) return null
+        return settingsMutationLock.withLock {
+            val prev = notificationSettingsMap[userId]
+            val next = TelefamNotificationSettingsDto(
+                pushEnabled = payload.pushEnabled,
+                messagePreviews = payload.messagePreviews,
+                emailEnabled = payload.emailEnabled,
+                smsEnabled = payload.smsEnabled,
+                activityAlerts = payload.activityAlerts,
+                soundEnabled = payload.soundEnabled,
+                settingsVersion = (prev?.settingsVersion ?: 0L) + 1L,
+                updatedAtEpochMs = clockMs()
+            )
+            notificationSettingsMap[userId] = next
+            markPersistentStateDirty()
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "NOTIFICATION_SETTINGS_UPDATED",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore
+                )
+            )
+            next
+        }
+    }
+
+    fun getContentPreferences(userId: String): TelefamContentPreferencesDto {
+        return contentPreferencesMap[userId] ?: TelefamContentPreferencesDto(
+            updatedAtEpochMs = clockMs()
+        )
+    }
+
+    fun updateContentPreferences(
+        userId: String,
+        payload: TelefamUpdateContentPrefsPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamContentPreferencesDto? {
+        if (!profilesByUserId.containsKey(userId)) return null
+        val quality = TelefamProfileSanitizer.sanitizeVideoQuality(payload.videoQuality) ?: return null
+        val lang = TelefamProfileSanitizer.sanitizePreferredLanguage(payload.preferredLanguage)
+        return settingsMutationLock.withLock {
+            val prev = contentPreferencesMap[userId]
+            val next = TelefamContentPreferencesDto(
+                suggestedContent = payload.suggestedContent,
+                preferredLanguage = lang,
+                videoQuality = quality,
+                autoplayMedia = payload.autoplayMedia,
+                dataSaver = payload.dataSaver,
+                prefsVersion = (prev?.prefsVersion ?: 0L) + 1L,
+                updatedAtEpochMs = clockMs()
+            )
+            contentPreferencesMap[userId] = next
+            markPersistentStateDirty()
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "CONTENT_PREFERENCES_UPDATED",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore
+                )
+            )
+            next
+        }
+    }
+
+    fun getPolicyStatus(userId: String): TelefamPolicyStatusDto {
+        return policyAgreementsMap[userId] ?: TelefamPolicyStatusDto()
+    }
+
+    fun agreePolicies(
+        userId: String,
+        payload: TelefamAgreePoliciesPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamPolicyStatusDto? {
+        if (!profilesByUserId.containsKey(userId)) return null
+        val now = clockMs()
+        val tos = payload.tosVersion.trim().ifBlank { "2026.1" }.take(32)
+        val priv = payload.privacyVersion.trim().ifBlank { "2026.1" }.take(32)
+        val guide = payload.guidelinesVersion.trim().ifBlank { "2026.1" }.take(32)
+        return settingsMutationLock.withLock {
+            val next = TelefamPolicyStatusDto(
+                tosVersion = tos,
+                privacyVersion = priv,
+                guidelinesVersion = guide,
+                agreed = true,
+                agreedAtEpochMs = now
+            )
+            policyAgreementsMap[userId] = next
+            markPersistentStateDirty()
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "POLICIES_AGREED",
+                    outcome = "SUCCESS",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore
+                )
+            )
+            next
+        }
+    }
+
+    fun listBlockedUsers(viewerUserId: String): TelefamBlockedUsersResponse {
+        val blockedIds = blocksMap[viewerUserId].orEmpty()
+        val list = blockedIds.mapNotNull { targetId ->
+            profilesByUserId[targetId]?.let { toContactSummary(viewerUserId, it) }
+        }.sortedBy { it.displayName.lowercase() }
+        return TelefamBlockedUsersResponse(
+            items = list,
+            totalCount = list.size
+        )
+    }
+
+    fun submitProblemTicket(
+        userId: String,
+        payload: TelefamSubmitProblemTicketPayload,
+        fp: TelefamFingerprintAssessment
+    ): TelefamProblemTicketDto? {
+        if (!profilesByUserId.containsKey(userId)) return null
+        val category = TelefamProfileSanitizer.sanitizeTicketCategory(payload.category) ?: return null
+        val subject = TelefamProfileSanitizer.sanitizeTicketSubject(payload.subject)
+        val description = TelefamProfileSanitizer.sanitizeTicketDescription(payload.description)
+        if (subject.length < 3 || description.length < 6) return null
+        val now = clockMs()
+        val ticket = StoredSupportTicket(
+            ticketId = UUID.randomUUID().toString(),
+            userId = userId,
+            category = category,
+            subject = subject,
+            descriptionEnc = security.encryptSensitiveField(description),
+            status = "OPEN",
+            createdAtMs = now,
+            updatedAtMs = now
+        )
+        settingsMutationLock.withLock {
+            supportTicketsMap.computeIfAbsent(userId) { mutableListOf() }.add(0, ticket)
+            markPersistentStateDirty()
+        }
+        auditSink.record(
+            TelefamAuditRecord(
+                userId = userId,
+                action = "SUPPORT_TICKET_SUBMITTED",
+                outcome = "SUCCESS",
+                deviceFpHash = fp.deviceFpHash,
+                ipFpHash = fp.ipHash,
+                riskScore = fp.riskScore,
+                detail = category
+            )
+        )
+        return TelefamProblemTicketDto(
+            ticketId = ticket.ticketId,
+            category = ticket.category,
+            subject = ticket.subject,
+            description = description,
+            status = ticket.status,
+            createdAtEpochMs = ticket.createdAtMs,
+            updatedAtEpochMs = ticket.updatedAtMs
+        )
+    }
+
+    fun listProblemTickets(userId: String): TelefamListProblemTicketsResponse {
+        val list = settingsMutationLock.withLock {
+            supportTicketsMap[userId].orEmpty().toList()
+        }.map { t ->
+            TelefamProblemTicketDto(
+                ticketId = t.ticketId,
+                category = t.category,
+                subject = t.subject,
+                description = security.decryptSensitiveField(t.descriptionEnc) ?: "",
+                status = t.status,
+                createdAtEpochMs = t.createdAtMs,
+                updatedAtEpochMs = t.updatedAtMs
+            )
+        }
+        return TelefamListProblemTicketsResponse(items = list)
+    }
+
+    fun confirmPhoneVerificationForUser(
+        userId: String,
+        challengeId: String,
+        phoneE164: String,
+        otpCode: String,
+        fp: TelefamFingerprintAssessment
+    ): TelefamUserProfileResponse? {
+        val now = clockMs()
+        val phoneHash = TelefamBackendSecurityEngine.sha256Hex("phone:$phoneE164")
+        val challenge = challenges[challengeId] ?: return null
+        if (challenge.consumed || now > challenge.expiresAtMs || challenge.phoneHash != phoneHash) {
+            return null
+        }
+        val attempt = challenge.verifyAttempts.incrementAndGet()
+        markPersistentStateDirty()
+        if (attempt > MAX_VERIFY_ATTEMPTS) {
+            challenge.consumed = true
+            return null
+        }
+        if (!security.verifyOtpConstantTime(challenge.otpHmac, challengeId, phoneHash, otpCode)) {
+            return null
+        }
+        challenge.consumed = true
+
+        val existingOwner = usersByPhoneHash[phoneHash]
+        if (existingOwner != null && existingOwner.userId != userId) {
+            return null
+        }
+
+        val inferredIso = TelefamProfileSanitizer.inferIsoFromPhoneE164(phoneE164)
+        return profileMutationLock.withLock {
+            val currentProfile = profilesByUserId[userId] ?: return@withLock null
+            val storedUser = usersById[userId]
+            if (storedUser != null) {
+                storedUser.phoneHash = phoneHash
+                usersByPhoneHash[phoneHash] = storedUser
+                if (storedUser.authMethod == "PHONE_OTP") {
+                    storedUser.encryptedIdentifier = security.encryptSensitiveField(phoneE164)
+                    storedUser.displayIdentifier = maskPhone(phoneE164)
+                }
+            }
+            val updated = currentProfile.copy(
+                phoneVerified = true,
+                verifiedPhoneCountryIso = inferredIso ?: currentProfile.verifiedPhoneCountryIso,
+                countryTrustLevel = "VERIFIED_PHONE",
+                profileVersion = currentProfile.profileVersion + 1L,
+                updatedAtMs = now
+            )
+            profilesByUserId[userId] = updated
+            markPersistentStateDirty()
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "PHONE_VERIFIED_FOR_ACCOUNT",
+                    outcome = "SUCCESS",
+                    phoneHash = phoneHash,
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = fp.riskScore
+                )
+            )
+            toProfileResponse(updated)
+        }
+    }
+
+    fun exportAccountData(userId: String): TelefamAccountDataExportDto? {
+        val profile = getProfileForUser(userId) ?: return null
+        val user = usersById[userId]
+        val convCount = chatLock.withLock {
+            conversationsMap.values.count { it.userAId == userId || it.userBId == userId }
+        }
+        return TelefamAccountDataExportDto(
+            exportedAtEpochMs = clockMs(),
+            authMethod = user?.authMethod ?: "UNKNOWN",
+            displayIdentifier = user?.displayIdentifier ?: "@${profile.username}",
+            profile = profile,
+            privacy = getPrivacySettings(userId),
+            notifications = getNotificationSettings(userId),
+            contentPreferences = getContentPreferences(userId),
+            appearance = getAppearanceSettings(userId),
+            policyStatus = getPolicyStatus(userId),
+            blockedUsersCount = blocksMap[userId]?.size ?: 0,
+            conversationsCount = convCount,
+            tickets = listProblemTickets(userId).items
+        )
+    }
+
+    fun resolvePhoneForDeleteOtp(userId: String): String? {
+        val user = usersById[userId] ?: return null
+        if (user.authMethod == "PHONE_OTP") {
+            return security.decryptSensitiveField(user.encryptedIdentifier)
+                ?.takeIf { it.matches(Regex("^\\+[1-9]\\d{6,14}$")) }
+        }
+        return null
+    }
+
+    suspend fun confirmDeleteAccount(
+        userId: String,
+        payload: TelefamDeleteAccountConfirmPayload,
+        fp: TelefamFingerprintAssessment,
+        googleVerifier: GoogleIdTokenVerifier,
+        appleVerifier: AppleIdentityTokenVerifier
+    ): DeleteAccountResult {
+        val user = usersById[userId] ?: return DeleteAccountResult.InvalidRequest
+        val method = payload.verificationMethod.trim().uppercase()
+        if (method != user.authMethod.uppercase()) {
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "ACCOUNT_DELETE_METHOD_MISMATCH",
+                    outcome = "DENIED",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = maxOf(fp.riskScore, 60)
+                )
+            )
+            return DeleteAccountResult.OwnershipVerificationFailed
+        }
+
+        val now = clockMs()
+        val verified = when (method) {
+            "GOOGLE" -> {
+                val token = payload.googleIdToken.orEmpty()
+                val res = googleVerifier.verify(token)
+                res != null && TelefamBackendSecurityEngine.sha256Hex("gsub:${res.first}") == user.googleSubHash
+            }
+            "APPLE" -> {
+                val token = payload.appleIdentityToken.orEmpty()
+                val res = appleVerifier.verify(token)
+                res != null && TelefamBackendSecurityEngine.sha256Hex("asub:${res.first}") == user.appleSubHash
+            }
+            "PHONE_OTP" -> {
+                val cid = payload.challengeId.orEmpty()
+                val code = payload.otpCode.orEmpty()
+                val phoneHash = user.phoneHash
+                val challenge = challenges[cid]
+                if (phoneHash == null || challenge == null || challenge.consumed ||
+                    now > challenge.expiresAtMs || challenge.phoneHash != phoneHash
+                ) {
+                    false
+                } else {
+                    val attempts = challenge.verifyAttempts.incrementAndGet()
+                    markPersistentStateDirty()
+                    if (attempts > MAX_VERIFY_ATTEMPTS) {
+                        challenge.consumed = true
+                        false
+                    } else if (security.verifyOtpConstantTime(challenge.otpHmac, cid, phoneHash, code)) {
+                        challenge.consumed = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            else -> false
+        }
+
+        if (!verified) {
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "ACCOUNT_DELETE_OWNERSHIP_FAILED",
+                    outcome = "DENIED",
+                    deviceFpHash = fp.deviceFpHash,
+                    ipFpHash = fp.ipHash,
+                    riskScore = maxOf(fp.riskScore, 70)
+                )
+            )
+            return DeleteAccountResult.OwnershipVerificationFailed
+        }
+
+        val purgeAtMs = now + 30L * 24L * 60L * 60L * 1000L
+        settingsMutationLock.withLock {
+            deletionRequestsMap[userId] = StoredDeletionRequest(
+                userId = userId,
+                authMethod = user.authMethod,
+                status = "PENDING_DELETION",
+                requestedAtMs = now,
+                scheduledPurgeAtMs = purgeAtMs,
+                recoveredAtMs = null
+            )
+            sessions.values.filter { it.userId == userId }.forEach { it.revoked = true }
+            markPersistentStateDirty()
+        }
+        auditSink.record(
+            TelefamAuditRecord(
+                userId = userId,
+                action = "ACCOUNT_DELETION_SCHEDULED",
+                outcome = "SUCCESS",
+                deviceFpHash = fp.deviceFpHash,
+                ipFpHash = fp.ipHash,
+                riskScore = fp.riskScore,
+                detail = "30d_grace"
+            )
+        )
+        return DeleteAccountResult.Scheduled(
+            TelefamDeleteAccountResponse(
+                status = "PENDING_DELETION",
+                scheduledPurgeAtEpochMs = purgeAtMs,
+                recoveryWindowDays = 30
+            )
+        )
+    }
+
+    private enum class LoginDeletionCheck { ACTIVE, RECOVERED, PURGED }
+
+    private fun isUserPurgedOrExpired(userId: String, now: Long): Boolean {
+        val req = deletionRequestsMap[userId] ?: return false
+        return req.status == "PURGED" || (req.status == "PENDING_DELETION" && now >= req.scheduledPurgeAtMs)
+    }
+
+    private fun checkAndRecoverOrPurgeOnLogin(userId: String, now: Long): LoginDeletionCheck {
+        val req = deletionRequestsMap[userId] ?: return LoginDeletionCheck.ACTIVE
+        if (req.status == "PURGED") return LoginDeletionCheck.PURGED
+        if (req.status == "PENDING_DELETION") {
+            if (now >= req.scheduledPurgeAtMs) {
+                purgeUserPermanently(userId)
+                return LoginDeletionCheck.PURGED
+            }
+            settingsMutationLock.withLock {
+                req.status = "RECOVERED"
+                req.recoveredAtMs = now
+                markPersistentStateDirty()
+            }
+            auditSink.record(
+                TelefamAuditRecord(
+                    userId = userId,
+                    action = "ACCOUNT_RECOVERED_FROM_DELETION",
+                    outcome = "SUCCESS"
+                )
+            )
+            return LoginDeletionCheck.RECOVERED
+        }
+        return LoginDeletionCheck.ACTIVE
+    }
+
+    private fun purgeUserPermanently(userId: String) {
+        settingsMutationLock.withLock {
+            val req = deletionRequestsMap[userId]
+            if (req != null) {
+                req.status = "PURGED"
+            }
+            sessions.values.filter { it.userId == userId }.forEach { it.revoked = true }
+            val profile = profilesByUserId.remove(userId)
+            if (profile != null) {
+                usernamesIndex.remove(profile.username)
+            }
+            privacySettingsMap.remove(userId)
+            appearanceSettingsMap.remove(userId)
+            notificationSettingsMap.remove(userId)
+            contentPreferencesMap.remove(userId)
+            policyAgreementsMap.remove(userId)
+            supportTicketsMap.remove(userId)
+            markPersistentStateDirty()
+        }
+        auditSink.record(
+            TelefamAuditRecord(
+                userId = userId,
+                action = "ACCOUNT_PURGED",
+                outcome = "SUCCESS"
+            )
+        )
     }
 
     private fun syncProfileSocialCounts(userId: String) {

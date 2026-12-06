@@ -82,7 +82,8 @@ data class TelefamAuthSessionResponse(
     val displayIdentifier: String,
     val expiresAtEpochMs: Long,
     val refreshExpiresAtEpochMs: Long,
-    val profile: TelefamUserProfileResponse? = null
+    val profile: TelefamUserProfileResponse? = null,
+    val recoveredFromDeletion: Boolean = false
 )
 
 @Serializable
@@ -271,6 +272,13 @@ data class TelefamPrivacySettingsDto(
     val saveMedia: String = "ANYONE",
     val messageRequest: Boolean = true,
     val allowCalls: String = "ANYONE",
+    val privateAccount: Boolean = false,
+    val activityStatus: Boolean = true,
+    val whoCanSeeVideos: String = "ANYONE",
+    val whoCanSeeLikes: String = "ANYONE",
+    val whoCanComment: String = "ANYONE",
+    val whoCanSeeFollowing: String = "ANYONE",
+    val whoCanMention: String = "ANYONE",
     val settingsVersion: Long = 1L,
     val updatedAtEpochMs: Long = 0L
 )
@@ -301,7 +309,14 @@ data class TelefamUpdatePrivacyPayload(
     val copyMessage: String,
     val saveMedia: String,
     val messageRequest: Boolean,
-    val allowCalls: String
+    val allowCalls: String,
+    val privateAccount: Boolean = false,
+    val activityStatus: Boolean = true,
+    val whoCanSeeVideos: String = "ANYONE",
+    val whoCanSeeLikes: String = "ANYONE",
+    val whoCanComment: String = "ANYONE",
+    val whoCanSeeFollowing: String = "ANYONE",
+    val whoCanMention: String = "ANYONE"
 )
 
 @Serializable
@@ -310,6 +325,158 @@ data class TelefamUpdateAppearancePayload(
     val deviceFingerprintHash: String,
     val themeId: String,
     val bubbleColorId: String
+)
+
+@Serializable
+data class TelefamNotificationSettingsDto(
+    val pushEnabled: Boolean = true,
+    val messagePreviews: Boolean = true,
+    val emailEnabled: Boolean = false,
+    val smsEnabled: Boolean = false,
+    val activityAlerts: Boolean = true,
+    val soundEnabled: Boolean = true,
+    val settingsVersion: Long = 1L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+data class TelefamUpdateNotificationsPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val pushEnabled: Boolean,
+    val messagePreviews: Boolean,
+    val emailEnabled: Boolean,
+    val smsEnabled: Boolean,
+    val activityAlerts: Boolean,
+    val soundEnabled: Boolean
+)
+
+@Serializable
+data class TelefamContentPreferencesDto(
+    val suggestedContent: Boolean = true,
+    val preferredLanguage: String = "en",
+    val videoQuality: String = "AUTO",
+    val autoplayMedia: Boolean = true,
+    val dataSaver: Boolean = false,
+    val prefsVersion: Long = 1L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+data class TelefamUpdateContentPrefsPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val suggestedContent: Boolean,
+    val preferredLanguage: String,
+    val videoQuality: String,
+    val autoplayMedia: Boolean,
+    val dataSaver: Boolean
+)
+
+@Serializable
+data class TelefamPolicyStatusDto(
+    val tosVersion: String = "2026.1",
+    val privacyVersion: String = "2026.1",
+    val guidelinesVersion: String = "2026.1",
+    val agreed: Boolean = false,
+    val agreedAtEpochMs: Long? = null
+)
+
+@Serializable
+data class TelefamAgreePoliciesPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val tosVersion: String = "2026.1",
+    val privacyVersion: String = "2026.1",
+    val guidelinesVersion: String = "2026.1"
+)
+
+@Serializable
+data class TelefamBlockedUsersResponse(
+    val items: List<TelefamContactSummaryDto> = emptyList(),
+    val totalCount: Int = 0
+)
+
+@Serializable
+data class TelefamProblemTicketDto(
+    val ticketId: String,
+    val category: String,
+    val subject: String,
+    val description: String,
+    val status: String = "OPEN",
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long
+)
+
+@Serializable
+data class TelefamSubmitProblemTicketPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val category: String,
+    val subject: String,
+    val description: String
+)
+
+@Serializable
+data class TelefamListProblemTicketsResponse(
+    val items: List<TelefamProblemTicketDto> = emptyList()
+)
+
+@Serializable
+data class TelefamPhoneVerifySendPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val phoneE164: String,
+    val countryIso: String
+)
+
+@Serializable
+data class TelefamPhoneVerifyConfirmPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val challengeId: String,
+    val phoneE164: String,
+    val otpCode: String
+)
+
+@Serializable
+data class TelefamAccountDataExportDto(
+    val exportedAtEpochMs: Long,
+    val authMethod: String,
+    val displayIdentifier: String,
+    val profile: TelefamUserProfileResponse,
+    val privacy: TelefamPrivacySettingsDto,
+    val notifications: TelefamNotificationSettingsDto,
+    val contentPreferences: TelefamContentPreferencesDto,
+    val appearance: TelefamAppearanceSettingsDto,
+    val policyStatus: TelefamPolicyStatusDto,
+    val blockedUsersCount: Int,
+    val conversationsCount: Int,
+    val tickets: List<TelefamProblemTicketDto> = emptyList()
+)
+
+@Serializable
+data class TelefamDeleteOtpSendPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String
+)
+
+@Serializable
+data class TelefamDeleteAccountConfirmPayload(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val verificationMethod: String,
+    val googleIdToken: String? = null,
+    val appleIdentityToken: String? = null,
+    val challengeId: String? = null,
+    val otpCode: String? = null
+)
+
+@Serializable
+data class TelefamDeleteAccountResponse(
+    val status: String,
+    val scheduledPurgeAtEpochMs: Long,
+    val recoveryWindowDays: Int = 30
 )
 
 @Serializable

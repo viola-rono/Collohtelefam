@@ -75,7 +75,26 @@ data class TelefamAuthSessionResponseDto(
     val displayIdentifier: String,
     val expiresAtEpochMs: Long,
     val refreshExpiresAtEpochMs: Long = 0L,
-    val profile: TelefamUserProfileDto? = null
+    val profile: TelefamUserProfileDto? = null,
+    val recoveredFromDeletion: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamSavedAccountSummaryDto(
+    val userId: String,
+    val displayName: String,
+    val username: String,
+    val displayIdentifier: String,
+    val authMethod: String,
+    val avatarMediaId: String? = null,
+    val lastActiveEpochMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamMultiAccountVaultDto(
+    val activeUserId: String? = null,
+    val sessionsByUserId: Map<String, TelefamAuthSessionResponseDto> = emptyMap(),
+    val lastActiveByUserId: Map<String, Long> = emptyMap()
 )
 
 @JsonClass(generateAdapter = true)
@@ -273,6 +292,13 @@ data class TelefamPrivacySettingsDto(
     val saveMedia: String = "ANYONE",
     val messageRequest: Boolean = true,
     val allowCalls: String = "ANYONE",
+    val privateAccount: Boolean = false,
+    val activityStatus: Boolean = true,
+    val whoCanSeeVideos: String = "ANYONE",
+    val whoCanSeeLikes: String = "ANYONE",
+    val whoCanComment: String = "ANYONE",
+    val whoCanSeeFollowing: String = "ANYONE",
+    val whoCanMention: String = "ANYONE",
     val settingsVersion: Long = 1L,
     val updatedAtEpochMs: Long = 0L
 )
@@ -303,7 +329,14 @@ data class TelefamUpdatePrivacyRequestDto(
     val copyMessage: String,
     val saveMedia: String,
     val messageRequest: Boolean,
-    val allowCalls: String
+    val allowCalls: String,
+    val privateAccount: Boolean = false,
+    val activityStatus: Boolean = true,
+    val whoCanSeeVideos: String = "ANYONE",
+    val whoCanSeeLikes: String = "ANYONE",
+    val whoCanComment: String = "ANYONE",
+    val whoCanSeeFollowing: String = "ANYONE",
+    val whoCanMention: String = "ANYONE"
 )
 
 @JsonClass(generateAdapter = true)
@@ -315,9 +348,164 @@ data class TelefamUpdateAppearanceRequestDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class TelefamNotificationSettingsDto(
+    val pushEnabled: Boolean = true,
+    val messagePreviews: Boolean = true,
+    val emailEnabled: Boolean = false,
+    val smsEnabled: Boolean = false,
+    val activityAlerts: Boolean = true,
+    val soundEnabled: Boolean = true,
+    val settingsVersion: Long = 1L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamUpdateNotificationsRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val pushEnabled: Boolean,
+    val messagePreviews: Boolean,
+    val emailEnabled: Boolean,
+    val smsEnabled: Boolean,
+    val activityAlerts: Boolean,
+    val soundEnabled: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamContentPreferencesDto(
+    val suggestedContent: Boolean = true,
+    val preferredLanguage: String = "en",
+    val videoQuality: String = "AUTO",
+    val autoplayMedia: Boolean = true,
+    val dataSaver: Boolean = false,
+    val prefsVersion: Long = 1L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamUpdateContentPrefsRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val suggestedContent: Boolean,
+    val preferredLanguage: String,
+    val videoQuality: String,
+    val autoplayMedia: Boolean,
+    val dataSaver: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamPolicyStatusDto(
+    val tosVersion: String = "2026.1",
+    val privacyVersion: String = "2026.1",
+    val guidelinesVersion: String = "2026.1",
+    val agreed: Boolean = false,
+    val agreedAtEpochMs: Long? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamAgreePoliciesRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val tosVersion: String = "2026.1",
+    val privacyVersion: String = "2026.1",
+    val guidelinesVersion: String = "2026.1"
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamBlockedUsersResponseDto(
+    val items: List<TelefamContactSummaryDto> = emptyList(),
+    val totalCount: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamProblemTicketDto(
+    val ticketId: String,
+    val category: String,
+    val subject: String,
+    val description: String,
+    val status: String = "OPEN",
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamSubmitProblemTicketRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val category: String,
+    val subject: String,
+    val description: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamListProblemTicketsResponseDto(
+    val items: List<TelefamProblemTicketDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamPhoneVerifySendRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val phoneE164: String,
+    val countryIso: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamPhoneVerifyConfirmRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val challengeId: String,
+    val phoneE164: String,
+    val otpCode: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamAccountDataExportDto(
+    val exportedAtEpochMs: Long,
+    val authMethod: String,
+    val displayIdentifier: String,
+    val profile: TelefamUserProfileDto,
+    val privacy: TelefamPrivacySettingsDto,
+    val notifications: TelefamNotificationSettingsDto,
+    val contentPreferences: TelefamContentPreferencesDto,
+    val appearance: TelefamAppearanceSettingsDto,
+    val policyStatus: TelefamPolicyStatusDto,
+    val blockedUsersCount: Int,
+    val conversationsCount: Int,
+    val tickets: List<TelefamProblemTicketDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamDeleteOtpSendRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamDeleteAccountConfirmRequestDto(
+    val sessionToken: String,
+    val deviceFingerprintHash: String,
+    val verificationMethod: String,
+    val googleIdToken: String? = null,
+    val appleIdentityToken: String? = null,
+    val challengeId: String? = null,
+    val otpCode: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TelefamDeleteAccountResponseDto(
+    val status: String,
+    val scheduledPurgeAtEpochMs: Long,
+    val recoveryWindowDays: Int = 30
+)
+
+@JsonClass(generateAdapter = true)
 data class TelefamCachedSettingsBundleDto(
     val privacy: TelefamPrivacySettingsDto = TelefamPrivacySettingsDto(),
-    val appearance: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto()
+    val appearance: TelefamAppearanceSettingsDto = TelefamAppearanceSettingsDto(),
+    val notifications: TelefamNotificationSettingsDto = TelefamNotificationSettingsDto(),
+    val contentPreferences: TelefamContentPreferencesDto = TelefamContentPreferencesDto(),
+    val policyStatus: TelefamPolicyStatusDto = TelefamPolicyStatusDto()
 )
 
 @JsonClass(generateAdapter = true)
